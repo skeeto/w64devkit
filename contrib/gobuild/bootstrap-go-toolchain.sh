@@ -18,7 +18,7 @@
 #   Go 1.20 -> built with Go 1.17
 #   Go 1.22 -> built with Go 1.20
 #   Go 1.24 -> built with Go 1.22
-#   Go 1.26 -> built with Go 1.24
+#   Go 1.27 -> built with Go 1.24
 #
 # Go 1.N requires Go 1.M to build, where M = N-2 rounded down to even.
 
@@ -44,7 +44,7 @@ esac
 
 # --- Version configuration (update as needed) ---
 BOOTSTRAP_VERSIONS="1.17.13 1.20.14 1.22.12 1.24.6"
-FINAL_VERSION=1.26.4
+FINAL_VERSION=1.27.4
 
 # --- Paths ---
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -63,7 +63,7 @@ a1a48b23afb206f95e7bbaa9b898d965f90826f6f1d1fc0c1d784ada0cd300fd  go1.17.13.src.
 1aef321a0e3e38b7e91d2d7eb64040666cabdcc77d383de3c9522d0d69b67f4e  go1.20.14.src.tar.gz
 012a7e1f37f362c0918c1dfa3334458ac2da1628c4b9cf4d9ca02db986e17d71  go1.22.12.src.tar.gz
 e1cb5582aab588668bc04c07de18688070f6b8c9b2aaf361f821e19bd47cfdbd  go1.24.6.src.tar.gz
-1c646875d0aa8799133184ed57cf79ff24bdefe8c8820470602a9d3d6d9192b8  go1.26.3.src.tar.gz'
+73cfb8571aec0c01177687db87163d46aa20e9779672772891aa17654d9a6099  go1.27.4.src.tar.gz'
 
 lookup_checksum_entry() {
     name="$1"
