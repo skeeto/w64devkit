@@ -225,8 +225,8 @@ RUN mkdir 7z \
  && tar xJf 7z$Z7_VERSION-src.tar.xz -C 7z
 
 FROM base AS dl-aas-sign
-ARG AAS_SIGN_VERSION=1.1.1 \
-    AAS_SIGN_SHA256=5a3c5a7c351f645f69fddc8e5105ca7f7fa11bb97f89f14666c367b1a0f49dc7
+ARG AAS_SIGN_VERSION=1.2.1 \
+    AAS_SIGN_SHA256=05933fe256c912d3e92d61062ec86b69dd793457e95588288855444fcd18b23b
 WORKDIR /dl
 ADD --checksum=sha256:$AAS_SIGN_SHA256 \
     https://github.com/skeeto/aas-sign/releases/download/v$AAS_SIGN_VERSION/aas-sign-$AAS_SIGN_VERSION.tar.gz ./
