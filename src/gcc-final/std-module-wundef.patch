@@ -1,0 +1,33 @@
+Silence -Wundef in the std module interface units
+
+std.cc and std.compat.cc test dozens of feature macros with plain #if,
+relying on undefined macros evaluating to 0. They are compiled as main
+files, not system headers, so build systems that build the std module
+with a consumer's flags, such as CMake's import std support, report
+every one of those tests under -Wundef. The pragma cannot go before
+the module declaration, which makes GCC treat the file as a
+non-interface unit, nor in the global module fragment, which draws
+-Wglobal-module, nor between the module declaration and its imports,
+which must be contiguous. It goes after those, ahead of every #if it
+covers.
+
+--- a/libstdc++-v3/src/c++23/std.cc.in
++++ b/libstdc++-v3/src/c++23/std.cc.in
+@@ -38,6 +38,7 @@
+ #include <strstream>
+ 
+ export module std;
++#pragma GCC diagnostic ignored "-Wundef"
+ 
+ // C library exports are appended from std-clib.cc.in.
+ 
+--- a/libstdc++-v3/src/c++23/std.compat.cc.in
++++ b/libstdc++-v3/src/c++23/std.compat.cc.in
+@@ -28,6 +28,7 @@
+ 
+ export module std.compat;
+ export import std;
++#pragma GCC diagnostic ignored "-Wundef"
+ 
+ #ifdef __STDC_VERSION_STDBIT_H__
+ // <stdbit.h>
