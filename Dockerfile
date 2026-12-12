@@ -580,6 +580,7 @@ RUN (cd /dl/gcc \
         --disable-win32-registry \
         $GCC_MANIFEST_FLAG \
         --enable-mingw-wildcard \
+        CXX_FOR_TARGET="$ARCH-c++ -nostdinc++" \
         CFLAGS_FOR_TARGET="-O2" \
         CXXFLAGS_FOR_TARGET="-O2" \
         LDFLAGS_FOR_TARGET="-s" \
