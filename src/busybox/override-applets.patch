@@ -1,0 +1,42 @@
+Honor BB_OVERRIDE_APPLETS without the shell. Applets such as env, find,
+timeout, and xargs prefer applets over programs in PATH, as configured
+by FEATURE_PREFER_APPLETS, but the find_applet_by_name() that checks the
+variable was only built with FEATURE_SH_STANDALONE, which needs ash or
+hush. Build it for either option, as prefer_applet() already is.
+
+Choosing the applet to run from argv[0] or "busybox APPLET" does not
+check the variable, so the launchers still work.
+
+---
+ libbb/appletlib.c |    6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+--- a/libbb/appletlib.c
++++ b/libbb/appletlib.c
+@@ -101,7 +101,7 @@
+ #endif
+ 
+ #if ENABLE_PLATFORM_MINGW32 && NUM_APPLETS > 1 && \
+-		ENABLE_FEATURE_SH_STANDALONE
++		(ENABLE_FEATURE_SH_STANDALONE || ENABLE_FEATURE_PREFER_APPLETS)
+ static int find_applet_by_name_internal(const char *name);
+ #else
+ # define find_applet_by_name_internal(n) find_applet_by_name(n)
+@@ -198,7 +198,7 @@
+ #endif
+ 
+ #if ENABLE_PLATFORM_MINGW32 && NUM_APPLETS > 1 && \
+-		ENABLE_FEATURE_SH_STANDALONE
++		(ENABLE_FEATURE_SH_STANDALONE || ENABLE_FEATURE_PREFER_APPLETS)
+ static int find_applet_by_name_internal(const char *name)
+ #else
+ int FAST_FUNC find_applet_by_name(const char *name)
+@@ -268,7 +268,7 @@
+ }
+ 
+ #if ENABLE_PLATFORM_MINGW32 && NUM_APPLETS > 1
+-# if ENABLE_FEATURE_SH_STANDALONE
++# if ENABLE_FEATURE_SH_STANDALONE || ENABLE_FEATURE_PREFER_APPLETS
+ int FAST_FUNC find_applet_by_name_for_sh(const char *name, const char *path)
+ {
+ 	int applet_no = find_applet_by_name_internal(name);

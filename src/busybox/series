@@ -14,3 +14,4 @@ awk-nonfinite.patch
 ping-icmp-code.patch
 kill-s-prefix.patch
 join-last-field.patch
+override-applets.patch
