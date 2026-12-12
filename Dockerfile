@@ -162,8 +162,8 @@ RUN mkdir u-config \
  && tar xzf u-config-$U_CONFIG_VERSION.tar.gz -C u-config --strip-components=1
 
 FROM base AS dl-unabashed
-ARG UNABASHED_VERSION=0.10.0 \
-    UNABASHED_SHA256=527891356fed52d69966bdc6cce64c4c86d6a3e2e92a270d8c549ba317708022
+ARG UNABASHED_VERSION=0.10.1 \
+    UNABASHED_SHA256=14a74fc757b519ecd5af852844a7e94e9b5ba05abe64db9520f86d962532e6e2
 WORKDIR /dl
 ADD --checksum=sha256:$UNABASHED_SHA256 \
     https://github.com/skeeto/unabashed/releases/download/v$UNABASHED_VERSION/unabashed-$UNABASHED_VERSION.tar.gz ./
