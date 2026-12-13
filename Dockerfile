@@ -112,7 +112,7 @@ ARG VIM_VERSION=9.0 \
     VIM_SHA256=a6456bc154999d83d0c20d968ac7ba6e7df0d02f3cb6427fb248660bacfb336e
 WORKDIR /dl
 ADD --checksum=sha256:$VIM_SHA256 \
-    https://mirror.math.princeton.edu/pub/vim/unix/vim-$VIM_VERSION.tar.bz2 ./
+    https://ftp.nluug.nl/pub/vim/unix/vim-$VIM_VERSION.tar.bz2 ./
 RUN mkdir vim \
  && tar xjf vim-$VIM_VERSION.tar.bz2 -C vim --strip-components=1
 
