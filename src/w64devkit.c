@@ -67,6 +67,7 @@ W32 u32    GetWindowsDirectoryW(c16 *, u32);
 W32 i32    MessageBoxW(uz, c16 *, c16 *, i32);
 W32 i32    MultiByteToWideChar(i32, i32, u8 *, i32, c16 *, i32);
 W32 b32    ReadFile(uz, u8 *, i32, i32 *, void *);
+W32 b32    SetConsoleCtrlHandler(b32 (__stdcall *)(i32), b32);
 W32 b32    SetConsoleTitleW(c16 *);
 W32 b32    SetCurrentDirectoryW(c16 *);
 W32 b32    SetEnvironmentVariableW(c16 *, c16 *);
@@ -584,6 +585,11 @@ static void toslashes(c16 *path)
     }
 }
 
+static b32 __stdcall ignorectrlc(i32)
+{
+    return 1;
+}
+
 static i32 w64devkit()
 {
     Memory mem = newmemory(1<<22);
@@ -671,6 +677,7 @@ static i32 w64devkit()
     si.cb = sizeof(si);
     Pi pi;
     c16 cmdline[] = u"sh -l";  // NOTE: must be mutable!
+    SetConsoleCtrlHandler(ignorectrlc, 1);  // leave CTRL-C to the shell
     if (!CreateProcessW(path.buf, cmdline, 0, 0, 1, 0, 0, 0, &si, &pi)) {
         fatal(u"Failed to launch a login shell");
     }
