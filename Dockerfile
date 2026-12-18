@@ -61,22 +61,16 @@ ARG GDB_VERSION=18.1 \
     GDB_SHA256=cd9fc3fe2b47743840e42c1592d3d87f8302eb18639c0b8b4ba0898002e2348f \
     EXPAT_VERSION=2.11.0 \
     EXPAT_TAG=R_2_11_0 \
-    EXPAT_SHA256=61e7614b602201c28a189dafee78f5bceaee192bbde46a930752ff09cf5542fa \
-    LIBICONV_VERSION=1.19.1 \
-    LIBICONV_SHA256=9a06844846d664d7122161700c10a64480d7c7bcead3091925a785b38c91edab
+    EXPAT_SHA256=61e7614b602201c28a189dafee78f5bceaee192bbde46a930752ff09cf5542fa
 WORKDIR /dl
 ADD --checksum=sha256:$GDB_SHA256 \
     https://ftp.wayne.edu/gnu/gdb/gdb-$GDB_VERSION.tar.xz ./
 ADD --checksum=sha256:$EXPAT_SHA256 \
     https://github.com/libexpat/libexpat/releases/download/$EXPAT_TAG/expat-$EXPAT_VERSION.tar.xz ./
-ADD --checksum=sha256:$LIBICONV_SHA256 \
-    https://ftp.wayne.edu/gnu/libiconv/libiconv-$LIBICONV_VERSION.tar.gz ./
 RUN mkdir gdb \
  && tar xJf gdb-$GDB_VERSION.tar.xz -C gdb --strip-components=1 \
  && mkdir expat \
- && tar xJf expat-$EXPAT_VERSION.tar.xz -C expat --strip-components=1 \
- && mkdir libiconv \
- && tar xzf libiconv-$LIBICONV_VERSION.tar.gz -C libiconv --strip-components=1
+ && tar xJf expat-$EXPAT_VERSION.tar.xz -C expat --strip-components=1
 
 FROM base AS dl-pdcurses
 ARG PDCURSES_VERSION=3.9 \
@@ -549,6 +543,15 @@ RUN if [ "$GCC_MULTILIB" = enable ]; then \
      && make install ; \
     fi
 
+# GCC needs iconv for -finput-charset and -fexec-charset, and GDB to print
+# strings. Private to those two builds, so not installed in the kit, and
+# apart from /deps so that nothing else detects it.
+COPY src/libiconv.c src/iconv.h $PREFIX/src/
+RUN mkdir -p /deps/iconv/include /deps/iconv/lib \
+ && cp $PREFIX/src/iconv.h /deps/iconv/include/ \
+ && CC=$ARCH-gcc AR=$ARCH-ar DESTDIR=/deps/iconv/lib/ \
+        sh $PREFIX/src/libiconv.c
+
 WORKDIR /gcc
 COPY src/gcc-final/ $PREFIX/src/gcc-final/
 RUN (cd /dl/gcc \
@@ -568,6 +571,7 @@ RUN (cd /dl/gcc \
         --with-gmp=/deps \
         --with-mpc=/deps \
         --with-mpfr=/deps \
+        --with-libiconv-prefix=/deps/iconv \
         --enable-languages=c,c++,fortran \
         --enable-libgomp \
         --enable-threads=posix \
@@ -755,17 +759,6 @@ RUN /dl/expat/configure \
  && make -j$(nproc) \
  && make install
 
-WORKDIR /libiconv
-RUN /dl/libiconv/configure \
-        --prefix=/deps \
-        --host=$ARCH \
-        --disable-nls \
-        --disable-shared \
-        CFLAGS="-O2" \
-        LDFLAGS="-s" \
- && make -j$(nproc) \
- && make install
-
 WORKDIR /gdb
 COPY src/gdb/ $PREFIX/src/gdb/
 RUN (cd /dl/gdb \
@@ -775,6 +768,7 @@ RUN (cd /dl/gdb \
  && /dl/gdb/configure \
         --host=$ARCH \
         --enable-tui \
+        --with-libiconv-prefix=/deps/iconv \
         CFLAGS="-std=gnu17 -O2 -D__MINGW_USE_VC2005_COMPAT -DPDC_WIDE -I/deps/include" \
         CXXFLAGS="-O2 -D__MINGW_USE_VC2005_COMPAT -DPDC_WIDE -I/deps/include" \
         LDFLAGS="-s -L/deps/lib $LARGE_ADDRESS_FLAG" \

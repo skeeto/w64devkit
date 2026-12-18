@@ -248,8 +248,9 @@ ported to Mingw-w64][san] ([also][san2]), but Undefined Behavior Sanitizer
 `-fsanitize-trap`, GDB will [break precisely][break] on undefined
 behavior, and it does not require linking with libsanitizer.
 
-GCC is built without libiconv, required by options `-finput-charset` and
-`-fexec-charset`.
+GCC options `-finput-charset` and `-fexec-charset`, and character set
+conversion in GDB, use [a small iconv][iconv] built on the Windows code
+page tables instead of GNU libiconv.
 
 ## Licenses
 
@@ -291,6 +292,7 @@ binaries.
 [doc-win32]: https://web.archive.org/web/20220922051031/http://www.laurencejackson.com/win32/
 [gdb]: https://www.gnu.org/software/gdb/
 [gpl]: https://www.gnu.org/licenses/gcc-exception-3.1.en.html
+[iconv]: src/libiconv.c
 [lic1]: https://sourceforge.net/p/mingw-w64/mingw-w64/ci/master/tree/COPYING.MinGW-w64-runtime/COPYING.MinGW-w64-runtime.txt
 [lic2]: https://sourceforge.net/p/mingw-w64/mingw-w64/ci/master/tree/mingw-w64-libraries/winpthreads/COPYING
 [llvm-mingw]: https://github.com/mstorsjo/llvm-mingw
