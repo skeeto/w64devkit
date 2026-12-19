@@ -244,7 +244,6 @@ ENV ARCH=x86_64-w64-mingw32 \
     GCC_MULTILIB=enable \
     CRT_LIB32=enable \
     CRT_LIB64=enable \
-    GCC_MANIFEST_FLAG="" \
     LARGE_ADDRESS_FLAG="" \
     BUSYBOX_CONFIG=mingw64u_defconfig \
     ZSTD_THREAD_FLAG="" \
@@ -259,7 +258,6 @@ ENV ARCH=i686-w64-mingw32 \
     GCC_MULTILIB=disable \
     CRT_LIB32=enable \
     CRT_LIB64=disable \
-    GCC_MANIFEST_FLAG=--disable-win32-utf8-manifest \
     LARGE_ADDRESS_FLAG=-Wl,--large-address-aware \
     BUSYBOX_CONFIG=mingw32w_defconfig \
     ZSTD_THREAD_FLAG=HAVE_THREAD=0 \
@@ -420,8 +418,14 @@ RUN make -j$(nproc) \
 
 # Cross-compile GCC
 
+# GCC has a UTF-8 manifest, and so passes UTF-8 file names to Binutils.
+# Without the same manifest, Binutils receives them converted to the
+# system code page, which loses any character outside of it. Link GCC's
+# own manifest into each Binutils program, and later GDB. Windows XP
+# accepts this manifest and ignores its code page (issue #315).
 WORKDIR /binutils
-RUN /dl/binutils/configure \
+RUN $ARCH-windres /dl/gcc/gcc/config/i386/utf8-mingw32.rc utf8-manifest.o \
+ && /dl/binutils/configure \
         --prefix=$PREFIX \
         --with-sysroot=$PREFIX \
         --host=$ARCH \
@@ -429,7 +433,7 @@ RUN /dl/binutils/configure \
         --disable-nls \
         --with-static-standard-libraries \
         CFLAGS="-O2" \
-        LDFLAGS="-s $LARGE_ADDRESS_FLAG" \
+        LDFLAGS="-s $LARGE_ADDRESS_FLAG -Wl,/binutils/utf8-manifest.o" \
  && make MAKEINFO=true tooldir=$PREFIX -j$(nproc) \
  && make MAKEINFO=true tooldir=$PREFIX install \
  && rm $PREFIX/bin/dllwrap.exe $PREFIX/bin/elfedit.exe $PREFIX/bin/readelf.exe
@@ -552,6 +556,10 @@ RUN mkdir -p /deps/iconv/include /deps/iconv/lib \
  && CC=$ARCH-gcc AR=$ARCH-ar DESTDIR=/deps/iconv/lib/ \
         sh $PREFIX/src/libiconv.c
 
+# GCC links its UTF-8 manifest only into the driver and compilers, which
+# leaves out collect2, through which every file name passes on its way to
+# the linker. Disable that and link the manifest into all of its programs
+# like Binutils.
 WORKDIR /gcc
 COPY src/gcc-final/ $PREFIX/src/gcc-final/
 RUN (cd /dl/gcc \
@@ -582,7 +590,7 @@ RUN (cd /dl/gcc \
         --disable-lto \
         --disable-nls \
         --disable-win32-registry \
-        $GCC_MANIFEST_FLAG \
+        --disable-win32-utf8-manifest \
         --enable-mingw-wildcard \
         CXX_FOR_TARGET="$ARCH-c++ -nostdinc++" \
         CFLAGS_FOR_TARGET="-O2" \
@@ -590,7 +598,7 @@ RUN (cd /dl/gcc \
         LDFLAGS_FOR_TARGET="-s" \
         CFLAGS="-O2" \
         CXXFLAGS="-O2" \
-        LDFLAGS="-s $LARGE_ADDRESS_FLAG" \
+        LDFLAGS="-s $LARGE_ADDRESS_FLAG -Wl,/binutils/utf8-manifest.o" \
  && make -j$(nproc) \
  && make install \
  && rm -f $PREFIX/bin/ld.bfd.exe \
@@ -774,7 +782,7 @@ RUN (cd /dl/gdb \
         --with-libiconv-prefix=/deps/iconv \
         CFLAGS="-std=gnu17 -O2 -D__MINGW_USE_VC2005_COMPAT -DPDC_WIDE -I/deps/include" \
         CXXFLAGS="-O2 -D__MINGW_USE_VC2005_COMPAT -DPDC_WIDE -I/deps/include" \
-        LDFLAGS="-s -L/deps/lib $LARGE_ADDRESS_FLAG" \
+        LDFLAGS="-s -L/deps/lib $LARGE_ADDRESS_FLAG -Wl,/binutils/utf8-manifest.o" \
  && ac_cv_func_iconvlist=yes make MAKEINFO=true -j$(nproc) \
  && mkdir -p /out/bin /out/share/man/man1 /out/share/man/man5 \
  && cp gdb/.libs/gdb.exe gdbserver/gdbserver.exe /out/bin/ \
