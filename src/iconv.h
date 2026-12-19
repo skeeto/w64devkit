@@ -18,6 +18,10 @@ iconv_t iconv_open(const char *tocode, const char *fromcode);
 size_t  iconv(iconv_t, char **in, size_t *inlen, char **out, size_t *outlen);
 int     iconv_close(iconv_t);
 
+// Call the function with each supported name, until it returns non-zero.
+typedef int iconvlist_t(unsigned count, const char *const *names, void *);
+void iconvlist(iconvlist_t *, void *);
+
 #ifdef __cplusplus
 }
 #endif

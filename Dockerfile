@@ -759,6 +759,9 @@ RUN /dl/expat/configure \
  && make -j$(nproc) \
  && make install
 
+# GDB's configure looks for iconvlist without linking libiconv, so does not
+# find it, and GDB would instead run whatever "iconv" is on PATH to learn
+# which character sets it has.
 WORKDIR /gdb
 COPY src/gdb/ $PREFIX/src/gdb/
 RUN (cd /dl/gdb \
@@ -772,7 +775,7 @@ RUN (cd /dl/gdb \
         CFLAGS="-std=gnu17 -O2 -D__MINGW_USE_VC2005_COMPAT -DPDC_WIDE -I/deps/include" \
         CXXFLAGS="-O2 -D__MINGW_USE_VC2005_COMPAT -DPDC_WIDE -I/deps/include" \
         LDFLAGS="-s -L/deps/lib $LARGE_ADDRESS_FLAG" \
- && make MAKEINFO=true -j$(nproc) \
+ && ac_cv_func_iconvlist=yes make MAKEINFO=true -j$(nproc) \
  && mkdir -p /out/bin /out/share/man/man1 /out/share/man/man5 \
  && cp gdb/.libs/gdb.exe gdbserver/gdbserver.exe /out/bin/ \
  && cp /dl/gdb/gdb/doc/gdb.1 /dl/gdb/gdb/doc/gdbserver.1 \
