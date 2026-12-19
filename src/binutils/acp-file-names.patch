@@ -1,0 +1,43 @@
+Open files by the active code page, not the locale code page
+
+On Windows, _bfd_real_fopen converts the file name to UTF-16 in order to
+open it by an extended-length path. It decodes the name with the code
+page of the C locale, ___lc_codepage_func. That is not how the name is
+encoded. File names arrive through argv, or are otherwise meant for the
+narrow file functions, and with msvcrt both use the active code page.
+
+The two differ once a program calls setlocale(LC_CTYPE, ""), as every
+Binutils program and GDB do, on a system where the active code page is
+not the one for the user's language: with the "Use Unicode UTF-8 for
+worldwide language support" setting, with a system locale unlike the
+display language, or in a program with a UTF-8 manifest. Then non-ASCII
+names are corrupted. For instance, with a UTF-8 active code page and an
+English locale, ld deletes an old "π.exe" by its right name through
+unlink, then writes its output to "Ï€.exe", and GDB fails to reopen the
+program it is debugging.
+
+From Cyano Hao (skeeto/w64devkit#383).
+
+---
+ bfd/bfdio.c |   10 +++++-----
+ 1 file changed, 5 insertions(+), 5 deletions(-)
+
+--- a/bfd/bfdio.c
++++ b/bfd/bfdio.c
+@@ -189,11 +189,11 @@
+     }
+ 
+ #ifdef __MINGW32__
+-#if !HAVE_DECL____LC_CODEPAGE_FUNC
+-  /* This prototype was added to locale.h in version 9.0 of MinGW-w64.  */
+-  _CRTIMP unsigned int __cdecl ___lc_codepage_func (void);
+-#endif
+-  const unsigned int cp = ___lc_codepage_func ();
++  /* The file name came from argv, or is otherwise meant for the narrow
++     file functions, and with msvcrt both use the active code page.  The
++     locale code page, ___lc_codepage_func, is unrelated, and differs
++     after setlocale when the two are configured differently.  */
++  const unsigned int cp = CP_ACP;
+ #else
+   const unsigned int cp = CP_UTF8;
+ #endif
