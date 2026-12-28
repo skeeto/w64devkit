@@ -1,0 +1,55 @@
+Don't read an index after the call that changes it
+
+For a call that returns a struct in registers, stored whole through a
+pointer, expand_assignment computes the pointer only after the call. The
+temporary expression replacement pass (-ftree-ter, on from -O1) knows,
+and keeps a load out of the address if the call may change what it reads
+(PR middle-end/58956). But it looks only at the definition of the address
+itself. A load further down, like that of an index, was substituted into
+the address, and so moved past the call:
+
+    struct S { int x, y; } a[2], *p = a;
+    int n;
+    __attribute((noipa)) struct S f(void) { n++; return (struct S){1, 1}; }
+    int main(void) { int i = n; p[i] = f(); return a[0].x; }  // 0, not 1
+
+Inline assembly had the fault, too, for any write-only output that goes
+through a register, even an int, and there also for members and array
+elements. GCC 8 has it, and so does trunk of December 2026.
+
+The pass already notes which expressions read memory anywhere in them,
+to end them at the next store, so ask that.
+
+Another fault stays, in part even with -fno-tree-ter: if an asm has two
+such outputs, and one is the next value of a variable in the address of
+the other, that address may be computed from the new value.
+
+In C++, p[n] = f() in one statement now stores at the old n at every
+level for a trivially copyable type, as it always did without
+optimization, and for scalars and large structs. C++17 wants the new n
+(PR c++/84322), which small structs got through this fault.
+
+---
+ gcc/tree-ssa-ter.cc |   11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+--- a/gcc/tree-ssa-ter.cc
++++ b/gcc/tree-ssa-ter.cc
+@@ -651,6 +651,17 @@
+ 		      else
+ 			same_root_var = true;
+ 		    }
++		  /* Likewise for any other load in what replaces USE, such as
++		     that of an index in an address computation.  Whether STMT
++		     may change it isn't asked.  */
++		  else if ((is_gimple_call (stmt)
++			    || gimple_code (stmt) == GIMPLE_ASM)
++			   && tab->partition_dependencies[ver]
++			   && bitmap_bit_p (tab->partition_dependencies[ver],
++					    VIRTUAL_PARTITION (tab))
++			   && walk_stmt_load_store_ops (stmt, use, NULL,
++							find_ssaname_in_store))
++		    same_root_var = true;
+ 		}
+ 
+ 	      /* Mark expression as replaceable unless stmt is volatile, or the
