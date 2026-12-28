@@ -6,3 +6,4 @@ windmc-per-facility-ids.patch
 null-import-descriptor.patch
 acp-file-names.patch
 discarded-local-symbols.patch
+localized-comdat-symbols.patch

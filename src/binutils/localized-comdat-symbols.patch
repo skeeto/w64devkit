@@ -1,0 +1,148 @@
+Make private copies when localizing COMDAT symbols
+
+Options like --keep-global-symbol and --localize-symbol can hide inline
+functions and template instances, but objcopy left their sections COMDAT.
+If another object had the same function, ld would still keep just one. If
+it discarded the hidden function, its object was left with dangling
+references (see discarded-local-symbols.patch). If it discarded the
+other, then that object could not find the hidden one.
+
+When making a COMDAT symbol local, also clear the link-once flag on its
+section, so that the object always gets its own private copy. Do the same
+for the function's unwind information. That's also in COMDAT sections,
+such as .pdata$foo for .text$foo, but these have no symbol of their own,
+and ld would match them by name with those of the other function.
+
+Now this just works, even if the rest of the program uses the same inline
+functions and templates, or different ones by the same name:
+
+    $ ld -r -o lib.o a.o b.o
+    $ objcopy --keep-global-symbol=api lib.o
+
+Being private, static and inline variables are no longer shared with the
+rest of the program, either.
+
+This only affects COFF. ELF has the same problem, PR binutils/27931.
+
+---
+ binutils/objcopy.c |   82 +++++++++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 82 insertions(+)
+
+--- a/binutils/objcopy.c
++++ b/binutils/objcopy.c
+@@ -1589,6 +1589,50 @@
+   return sym;
+ }
+ 
++/* Return true if SYM is the comdat symbol of a COFF section in ABFD.
++   BFD does not know the comdat symbols of some sections, like .tls$$foo
++   from gcc and .text$mn from MSVC.  These define only one global symbol,
++   so presume that's SYM.  */
++
++static bool
++is_coff_comdat_symbol (bfd *abfd, asymbol *sym)
++{
++  asection *sec = bfd_asymbol_section (sym);
++  struct coff_comdat_info *comdat;
++
++  if (bfd_get_flavour (abfd) != bfd_target_coff_flavour
++      || (bfd_section_flags (sec) & SEC_LINK_ONCE) == 0)
++    return false;
++
++  comdat = bfd_coff_get_comdat_section (abfd, sec);
++  return comdat == NULL || strcmp (comdat->name, bfd_asymbol_name (sym)) == 0;
++}
++
++/* Make the output of ISECTION an ordinary section, not one which the
++   linker discards when another object has its like.  */
++
++static void
++clear_link_once (asection *isection)
++{
++  asection *osection = isection->output_section;
++
++  if (osection != NULL)
++    bfd_set_section_flags (osection,
++			   (bfd_section_flags (osection)
++			    & ~(SEC_LINK_ONCE | SEC_LINK_DUPLICATES)));
++}
++
++/* Return the part of a section's name which gas also gives to sections
++   for its unwind info, e.g. "$foo" for .text$foo, as in .pdata$foo.  */
++
++static const char *
++section_name_suffix (asection *sec)
++{
++  const char *name = bfd_section_name (sec);
++
++  return *name != '\0' ? strpbrk (name + 1, "$.") : NULL;
++}
++
+ /* Choose which symbol entries to copy; put the result in OSYMS.
+    We don't copy in place, because that confuses the relocs.
+    Update the number of symbols to print.  */
+@@ -1600,12 +1644,14 @@
+   asymbol **from = isyms, **to = osyms;
+   long src_count = 0, dst_count = 0;
+   int relocatable = (abfd->flags & (EXEC_P | DYNAMIC)) == 0;
++  htab_t local_comdats = NULL;
+ 
+   for (; src_count < *symcount; src_count++)
+     {
+       asymbol *sym = from[src_count];
+       flagword flags = sym->flags;
+       char *name = (char *) bfd_asymbol_name (sym);
++      bool comdat_symbol = is_coff_comdat_symbol (abfd, sym);
+       bool keep;
+       bool used_in_reloc = false;
+       bool undefined;
+@@ -1775,6 +1821,24 @@
+ 	      flags &= ~(BSF_GLOBAL | BSF_WEAK);
+ 	      flags |= BSF_LOCAL;
+ 	      clear_visibility (sym);
++
++	      /* References to a local symbol cannot resolve to another
++		 object's definition, so the linker must not discard this
++		 one in its favor.  */
++	      if (comdat_symbol)
++		{
++		  asection *sec = bfd_asymbol_section (sym);
++		  const char *suffix = section_name_suffix (sec);
++
++		  clear_link_once (sec);
++		  if ((bfd_section_flags (sec) & SEC_CODE) != 0
++		      && suffix != NULL)
++		    {
++		      if (local_comdats == NULL)
++			local_comdats = create_symbol_htab ();
++		      add_specific_symbol (suffix, local_comdats);
++		    }
++		}
+ 	    }
+ 
+ 	  else if (!undefined
+@@ -1816,6 +1880,24 @@
+ 	}
+     }
+ 
++  /* Unwind info is in link-once sections without a comdat symbol, only
++     named after their function's section.  Keep them together.  */
++  if (local_comdats != NULL)
++    {
++      for (asection *sec = abfd->sections; sec != NULL; sec = sec->next)
++	{
++	  const char *suffix = section_name_suffix (sec);
++
++	  if ((bfd_section_flags (sec) & (SEC_LINK_ONCE | SEC_CODE))
++	       == SEC_LINK_ONCE
++	      && bfd_coff_get_comdat_section (abfd, sec) == NULL
++	      && suffix != NULL
++	      && htab_find (local_comdats, suffix) != NULL)
++	    clear_link_once (sec);
++	}
++      htab_delete (local_comdats);
++    }
++
+   to[dst_count] = NULL;
+   *symcount = dst_count;
+ 
