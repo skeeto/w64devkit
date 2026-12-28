@@ -1,0 +1,66 @@
+Don't combine COMDAT sections in relocatable links
+
+With -r, ld combines sections that have the same name, and on PE that
+included COMDAT sections. Usually there's just one per name, since ld
+discards the duplicates, but there may also be an ordinary section with
+that name. For example, a static foo() compiled with -ffunction-sections
+goes in .text$foo, as does an extern "C" inline foo(). So does a function
+made private by objcopy (see localized-comdat-symbols.patch).
+
+The combined section was COMDAT, private function and all. If the next
+link had another foo(), it could discard the private function along with
+the shared one, and calling it crashed. More often, nothing could read
+the object at all, not even ld itself:
+
+    error: unexpected symbol '.text$foo' in COMDAT section
+
+Give each COMDAT section its own output section instead, like ld already
+does for ELF section groups. That's also what --unique does, but for all
+sections. A linker script that mentions these sections may still combine
+them.
+
+---
+ ld/emultempl/pe.em  |    8 +++++++-
+ ld/emultempl/pep.em |    8 +++++++-
+ 2 files changed, 14 insertions(+), 2 deletions(-)
+
+--- a/ld/emultempl/pe.em
++++ b/ld/emultempl/pe.em
+@@ -2175,10 +2175,16 @@
+ 	   lang_insert_orphan to create a new output section.  */
+ 	constraint = SPECIAL;
+ 
++	/* In a relocatable link, don't combine a link-once section with
++	   others by the same name.  The next link must be able to discard
++	   just that one.  */
+ 	if (os->bfd_section != NULL
+ 	    && (os->bfd_section->flags == 0
+ 		|| ((s->flags ^ os->bfd_section->flags)
+-		    & (SEC_LOAD | SEC_ALLOC)) == 0))
++		    & (SEC_LOAD | SEC_ALLOC)) == 0)
++	    && (!bfd_link_relocatable (&link_info)
++		|| ((s->flags | os->bfd_section->flags)
++		    & SEC_LINK_ONCE) == 0))
+ 	  {
+ 	    /* We already have an output section statement with this
+ 	       name, and its bfd section has compatible flags.
+--- a/ld/emultempl/pep.em
++++ b/ld/emultempl/pep.em
+@@ -2016,10 +2016,16 @@
+ 	   lang_insert_orphan to create a new output section.  */
+ 	constraint = SPECIAL;
+ 
++	/* In a relocatable link, don't combine a link-once section with
++	   others by the same name.  The next link must be able to discard
++	   just that one.  */
+ 	if (os->bfd_section != NULL
+ 	    && (os->bfd_section->flags == 0
+ 		|| ((s->flags ^ os->bfd_section->flags)
+-		    & (SEC_LOAD | SEC_ALLOC)) == 0))
++		    & (SEC_LOAD | SEC_ALLOC)) == 0)
++	    && (!bfd_link_relocatable (&link_info)
++		|| ((s->flags | os->bfd_section->flags)
++		    & SEC_LINK_ONCE) == 0))
+ 	  {
+ 	    /* We already have an output section statement with this
+ 	       name, and its bfd section has compatible flags.

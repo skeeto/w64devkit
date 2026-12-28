@@ -7,3 +7,4 @@ null-import-descriptor.patch
 acp-file-names.patch
 discarded-local-symbols.patch
 localized-comdat-symbols.patch
+separate-comdat-sections.patch
