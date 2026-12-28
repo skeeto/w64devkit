@@ -1,0 +1,82 @@
+Reject references to local symbols in discarded COMDAT sections
+
+When objects duplicate a COMDAT section, ld keeps one and discards the
+rest. References by global symbol all resolve to the one it kept, but a
+reference by local symbol cannot, and ld quietly zeroes its relocated
+field instead. That suits the debug information, unwind information, and
+jump tables that a discarded function leaves behind. In code it turns a
+call into a no-op that pushes a return address, and in a vtable or other
+table it leaves a null pointer. The link succeeds, and then the program
+crashes or, worse, quietly computes the wrong result.
+
+Hiding the internals of a partially-linked C++ object gets there easily:
+
+    $ ld -r -o lib.o a.o b.o
+    $ objcopy --keep-global-symbol=api lib.o
+
+This makes the symbols of inline functions and template instances local,
+but their sections are still COMDAT, and so are still discarded when an
+earlier object has the same functions.
+
+The ELF linker treats these references as errors. The COFF linker has a
+similar check (PR ld/12365), but it only considers global symbols. Extend
+it to local symbols, excepting those references found in valid objects.
+In particular, GCC puts the jump tables of COMDAT functions in a plain
+.rdata section, and MSVC objects have associative COMDAT sections, which
+ld does not implement, and so keeps.
+
+To hide such functions properly, objcopy must also clear the link-once
+flag on their sections. See localized-comdat-symbols.patch.
+
+---
+ bfd/cofflink.c |   39 ++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 38 insertions(+), 1 deletion(-)
+
+--- a/bfd/cofflink.c
++++ b/bfd/cofflink.c
+@@ -2562,7 +2562,44 @@
+ 		continue;
+ 	      h = obj_coff_sym_hashes (input_bfd)[symndx];
+ 	      if (h == NULL)
+-		continue;
++		{
++		  const struct internal_syment *isym;
++		  const struct coff_comdat_info *comdat;
++		  const char *name;
++		  char buf[SYMNMLEN + 1];
++
++		  ps = flaginfo->sec_ptrs[symndx];
++		  if (ps == NULL
++		      || !discarded_section (ps)
++		      || (o->flags & SEC_DEBUGGING) != 0)
++		    continue;
++
++		  /* Some references to discarded local symbols are normal.
++		     Unwind info and jump tables may be in sections of
++		     their own, left behind when the comdat function they
++		     describe is discarded.  So are MSVC catch funclets,
++		     which refer to C_LABEL symbols in their function.
++		     Complain about any other reference from code, and
++		     about any reference to the comdat symbol itself.  The
++		     latter was made local, e.g. by objcopy, and so does
++		     not resolve to the definition that was kept.  */
++		  isym = flaginfo->internal_syms + symndx;
++		  comdat = bfd_coff_get_comdat_section (input_bfd, ps);
++		  if (((o->flags & SEC_CODE) == 0 || isym->n_sclass != C_STAT)
++		      && (comdat == NULL || comdat->symbol != (long) symndx))
++		    continue;
++
++		  name = _bfd_coff_internal_syment_name (input_bfd, isym, buf);
++		  if (name == NULL)
++		    return false;
++
++		  (*flaginfo->info->callbacks->einfo)
++		    /* xgettext: c-format */
++		    (_("%X`%s' referenced in section `%pA' of %pB: "
++		       "defined in discarded section `%pA' of %pB\n"),
++		     name, o, input_bfd, ps, ps->owner);
++		  continue;
++		}
+ 	      while (h->root.type == bfd_link_hash_indirect
+ 		     || h->root.type == bfd_link_hash_warning)
+ 		h = (struct coff_link_hash_entry *) h->root.u.i.link;
