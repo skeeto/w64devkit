@@ -92,8 +92,8 @@ The x86 kit requires Windows XP or later and an SSE2-capable processor
 the same by default, with floating point math in SSE2 rather than x87
 (`-mfpmath=sse`), as on x64. Runtimes contain SSE2 instructions, so GCC
 `-march` will not reliably target less capable processors when runtimes
-are linked (exceptions: `-lmemory`, `-lchkstk`). CMake, Ninja, CCache, and
-aas-sign require at least Windows 7.
+are linked (exception: `-lchkstk`). CMake, Ninja, CCache, and aas-sign
+require at least Windows 7.
 
 ## Build cache
 
@@ -107,10 +107,11 @@ a suggested Ccache configuration via `w64devkit.ini`.
 
 ## Special linking considerations
 
-Unique to w64devkit, `libmemory.a` is a library of `memset`, `memcpy`,
-`memmove`, `memcmp`, and `strlen` implemented as x86 string instructions.
-When [not linking a CRT][crt], linking `-lmemory` provides tiny
-definitions, particularly when GCC requires them.
+Unique to w64devkit, `libmemory.a` is a library of fast `memset`,
+`memcpy`, `memmove`, `memcmp`, and `strlen` implemented with SSE2, and on
+x64 also with AVX2, used when the host supports it. When [not linking a
+CRT][crt], linking `-lmemory` provides these definitions, particularly
+when GCC requires them.
 
 Also unique to w64devkit, `libchkstk.a` has a leaner, faster definition of
 `___chkstk_ms` than GCC (`-lgcc`), as well as `__chkstk`, sometimes needed
