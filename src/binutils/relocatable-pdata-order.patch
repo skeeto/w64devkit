@@ -1,0 +1,39 @@
+Don't sort .pdata in relocatable links
+
+ld sorts .pdata, the x64 unwind table, by function address, as Windows
+requires of an image. It did so with -r, too, but at that point these
+are mere offsets, yet to be relocated, and sorting the entries left their
+relocations behind. With more than one input, entries traded places with
+those of other objects, giving functions the wrong unwind information.
+Even ordinary C++ programs crashed or misbehaved when throwing exceptions
+through code combined by ld -r:
+
+    $ c++ -c a.cc b.cc
+    $ ld -r -o ab.o a.o b.o
+    $ c++ ab.o
+
+Leave the entries in order in a relocatable link. The final link will
+sort them.
+
+---
+ bfd/peXXigen.c |    5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+--- a/bfd/peXXigen.c
++++ b/bfd/peXXigen.c
+@@ -4714,12 +4714,13 @@
+     }
+ 
+ /* If there is a .pdata section and we have linked pdata finally, we
+-     need to sort the entries ascending.  */
++     need to sort the entries ascending.  Not in a relocatable link, where
++     the entries must stay with their relocations.  */
+ #if !defined(COFF_WITH_pep) && (defined(COFF_WITH_pex64) || defined(COFF_WITH_peAArch64) || defined(COFF_WITH_peLoongArch64) || defined (COFF_WITH_peRiscV64))
+   {
+     asection *sec = bfd_get_section_by_name (abfd, ".pdata");
+ 
+-    if (sec)
++    if (sec && !bfd_link_relocatable (info))
+       {
+ 	bfd_size_type x = sec->rawsize;
+ 	bfd_byte *tmp_data;
