@@ -580,7 +580,7 @@ static void buf16minpath(Buf16 *buf, Arena scratch)
 
 static void toslashes(c16 *path)
 {
-    for (iz i = 0; i < path[i]; i++) {
+    for (iz i = 0; path[i]; i++) {
         path[i] = path[i]=='\\' ? '/' : path[i];
     }
 }
