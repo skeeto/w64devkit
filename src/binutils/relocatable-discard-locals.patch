@@ -1,0 +1,87 @@
+Keep COMDAT symbols in relocatable links
+
+With -x, ld -r dropped the section symbols of COMDAT sections, since
+they're local symbols. In PE objects, this symbol's auxiliary record
+says how to treat duplicates of the section. Without it the section was
+still marked COMDAT, but the next link could not match it with others of
+its kind. If another object had the same inline function, template
+instance, or inline variable, that link failed:
+
+    $ ld -r -x -o x.o b.o
+    $ c++ a.o x.o
+    ld: x.o:(.data$k+0x0): multiple definition of `k'
+
+So it did with -s, which implies -x in a relocatable link, and with
+--retain-symbols-file. "strip -x" and "objcopy -x" already keep these
+symbols.
+
+Keep the section symbol of each section that is COMDAT in the output.
+Also keep its global symbols, which --retain-symbols-file dropped unless
+they were listed or used by a relocation. The next link needs one of
+them to match the section with its duplicates, and may then discard the
+duplicate that has the others.
+
+The opposite option, --discard-none, failed when debug information
+referred to a discarded duplicate: "reloc refers to symbol which is not
+being output". ld only checked which symbols are used by relocations
+when stripping or discarding symbols, which it does by default. Always
+check in a relocatable link.
+
+---
+ bfd/cofflink.c |   34 ++++++++++++++++++++++++++++------
+ 1 file changed, 28 insertions(+), 6 deletions(-)
+
+--- a/bfd/cofflink.c
++++ b/bfd/cofflink.c
+@@ -1599,9 +1599,7 @@
+   /* If we are going to perform relocations and also strip/discard some
+      symbols then we must make sure that we do not strip/discard those
+      symbols that are going to be involved in the relocations.  */
+-  if ((   flaginfo->info->strip   != strip_none
+-       || flaginfo->info->discard != discard_none)
+-      && bfd_link_relocatable (flaginfo->info))
++  if (bfd_link_relocatable (flaginfo->info))
+     {
+       /* Mark the symbol array as 'not-used'.  */
+       memset (indexp, 0, obj_raw_syment_count (input_bfd) * sizeof * indexp);
+@@ -1646,13 +1644,37 @@
+ 
+       /* Extract the flag indicating if this symbol is used by a
+ 	 relocation.  */
+-      if ((flaginfo->info->strip != strip_none
+-	   || flaginfo->info->discard != discard_none)
+-	  && bfd_link_relocatable (flaginfo->info))
++      if (bfd_link_relocatable (flaginfo->info))
+ 	dont_skip_symbol = *indexp;
+       else
+ 	dont_skip_symbol = false;
+ 
++      /* In a PE object, a link-once section needs its section symbol,
++	 which has the COMDAT selection, and its COMDAT symbol.  Without
++	 them the next link cannot match it with its duplicates, which it
++	 may then discard, so keep all of its global symbols.  */
++      if (bfd_link_relocatable (flaginfo->info)
++	  && obj_pe (output_bfd)
++	  && ((*secpp)->output_section->flags & SEC_LINK_ONCE) != 0)
++	{
++	  long symndx = indexp - flaginfo->sym_indices;
++	  struct coff_link_hash_entry *h
++	    = obj_coff_sym_hashes (input_bfd)[symndx];
++	  struct coff_comdat_info *comdat
++	    = bfd_coff_get_comdat_section (input_bfd, *secpp);
++
++	  if (h != NULL
++	      || (isym.n_sclass == C_STAT
++		  && isym.n_type == T_NULL
++		  && isym.n_numaux > 0)
++	      || (comdat != NULL && comdat->symbol == symndx))
++	    dont_skip_symbol = true;
++
++	  /* Keep _bfd_coff_write_global_sym from stripping it.  */
++	  if (h != NULL && h->indx < 0)
++	    h->indx = -2;
++	}
++
+       *indexp = -1;
+ 
+       skip = false;

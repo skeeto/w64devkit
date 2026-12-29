@@ -9,3 +9,4 @@ discarded-local-symbols.patch
 localized-comdat-symbols.patch
 separate-comdat-sections.patch
 relocatable-pdata-order.patch
+relocatable-discard-locals.patch
