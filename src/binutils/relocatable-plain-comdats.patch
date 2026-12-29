@@ -1,0 +1,303 @@
+Keep MSVC-style COMDAT sections separate in ld -r
+
+Clang, when targeting MSVC, gives COMDAT sections plain names. The code
+of every inline function is in a section named .text, and other COMDAT
+data is in .rdata, .data, and .bss. GCC would instead call them
+.text$foo and so on. (MSVC itself does the same for data, but it puts
+functions in .text$mn, which ld doesn't support even without -r.) With
+-r, ld combined all of these with the ordinary sections by the same
+name, and the result was one big COMDAT section. Often ld itself
+couldn't read it:
+
+    $ clang++ --target=x86_64-pc-windows-msvc -c a.cc b.cc
+    $ ld -r -o ab.o a.o b.o
+    $ c++ main.o ab.o
+    ld: ab.o: error: unexpected symbol '.rdata' in COMDAT section
+
+Otherwise, inline functions that were also in another object became
+multiple definitions.
+
+These sections match the patterns in the built-in linker script, unlike
+those from GCC (see separate-comdat-sections.patch). Exclude them from
+those patterns, so that each one gets its own output section. This only
+applies to ld's own script. One given with -T may still combine them.
+
+Separate sections are not enough, because without a "$" in its name, a
+section's COMDAT symbol is the one after its section symbol. In the
+output, ld moves global symbols, except functions, to the end of the
+symbol table, and by then a section may have a second section symbol,
+from a discarded duplicate. Leave these COMDAT symbols in place.
+
+The unwind information of a COMDAT function is in associative COMDAT
+sections, to be discarded along with the function. BFD treats these as
+ordinary sections. That's fine in a final link, where the information
+about a discarded function comes out as zeros. In a relocatable link, it
+ended up describing the function that was kept. If compiled differently,
+such as with another optimization level, throwing an exception through
+that function crashed. With -r, discard associative sections along with
+the section that they go with. Otherwise keep those of functions
+separate and associative, so that the next link can do the same. Those
+of data, such as the initializer of an inline variable in .CRT$XCU, are
+still combined, since their order matters. If a later link discards the
+variable as a duplicate, its initializer still runs, as it does when
+linking without -r. On x86, an associative .xdata section is still
+combined with an ordinary one that follows it, which merely leaves some
+unused unwind information behind.
+
+objcopy and strip turn associative sections into ordinary ones, so this
+doesn't help objects that went through either of them.
+
+---
+ bfd/coff-bfd.h          |    8 +++++
+ bfd/coffcode.h          |    7 +++++
+ bfd/coffgen.c           |   26 ++++++++++++++++++
+ bfd/cofflink.c          |   67 ++++++++++++++++++++++++++++++++++++++++++++++--
+ include/coff/internal.h |    2 -
+ ld/ld.h                 |    3 ++
+ ld/ldlang.c             |   13 +++++++++
+ ld/ldmain.c             |    1 
+ 8 files changed, 124 insertions(+), 3 deletions(-)
+
+--- a/bfd/coff-bfd.h
++++ b/bfd/coff-bfd.h
+@@ -53,6 +53,9 @@
+   const char *function;
+   /* Optional information about a COMDAT entry; NULL if not COMDAT. */
+   struct coff_comdat_info *comdat;
++  /* For an associative COMDAT section, the number of the section which it
++     goes with; otherwise zero.  */
++  int associated;
+   int line_base;
+   /* Available for individual backends.  */
+   void * tdata;
+@@ -67,6 +70,11 @@
+     && coff_section_data (abfd, sec) != NULL)		\
+    ? coff_section_data (abfd, sec)->comdat : NULL)
+ 
++#define bfd_coff_associative_section_p(abfd, sec)	\
++  (bfd_get_flavour (abfd) == bfd_target_coff_flavour	\
++   && coff_section_data (abfd, sec) != NULL		\
++   && coff_section_data (abfd, sec)->associated != 0)
++
+ #define coff_symbol_from(symbol)			\
+   ((bfd_family_coff (bfd_asymbol_bfd (symbol))		\
+     && bfd_asymbol_bfd (symbol)->tdata.coff_obj_data)	\
+--- a/bfd/coffcode.h
++++ b/bfd/coffcode.h
+@@ -1058,6 +1058,10 @@
+ 	  newentry->symname = bfd_strdup (symname);
+ 	  newentry->target_index = isym.n_scnum;
+ 	  newentry->isym = isym;
++	  /* The section number is also in target_index, so for associative
++	     sections keep the number of the other section here instead.  */
++	  if (aux.x_scn.x_comdat == IMAGE_COMDAT_SELECT_ASSOCIATIVE)
++	    newentry->isym.n_scnum = aux.x_scn.x_associated;
+ 	  newentry->comdat_symbol = -1;
+ 	}
+       else
+@@ -1178,6 +1182,9 @@
+ 					 found->comdat_symbol))
+ 	    return false;
+ 	}
++      /* See fill_comdat_hash.  */
++      if (isym.n_scnum != found->target_index)
++	coff_section_data (abfd, section)->associated = isym.n_scnum;
+       *sec_flags = *sec_flags | found->sec_flags;
+       return true;
+     }
+--- a/bfd/coffgen.c
++++ b/bfd/coffgen.c
+@@ -2778,6 +2778,32 @@
+   if (sec->output_section == bfd_abs_section_ptr)
+     return false;
+ 
++  /* An associative comdat section, such as the unwind info of a comdat
++     function, goes with another section.  A relocatable link redirects
++     section symbols of a discarded section to the one that was kept, so
++     without this the latter would get the unwind info of both.  A final
++     link zeroes such references instead.  */
++  if (bfd_link_relocatable (info)
++      && bfd_coff_associative_section_p (abfd, sec))
++    {
++      asection *other = coff_section_from_bfd_index
++	(abfd, coff_section_data (abfd, sec)->associated);
++
++      if (discarded_section (other))
++	{
++	  sec->output_section = bfd_abs_section_ptr;
++	  return true;
++	}
++
++      /* If the other section will not be discarded by the next link,
++	 either, then this may as well be an ordinary section.  So may
++	 those that go with data.  They include initializers of inline
++	 variables, which must stay in order with other initializers.  */
++      if ((other->flags & (SEC_LINK_ONCE | SEC_CODE))
++	  != (SEC_LINK_ONCE | SEC_CODE))
++	coff_section_data (abfd, sec)->associated = 0;
++    }
++
+   flags = sec->flags;
+   if ((flags & SEC_LINK_ONCE) == 0)
+     return false;
+--- a/bfd/cofflink.c
++++ b/bfd/cofflink.c
+@@ -850,6 +850,18 @@
+ 		       || p->type == bfd_symbol_reloc_link_order))
+ 	    ++o->reloc_count;
+ 	}
++
++      /* An associative comdat section remains one if it was not combined
++	 with others.  */
++      p = o->map_head.link_order;
++      if (bfd_link_relocatable (info)
++	  && p != NULL
++	  && p->next == NULL
++	  && p->type == bfd_indirect_link_order
++	  && bfd_coff_associative_section_p (p->u.indirect.section->owner,
++					     p->u.indirect.section))
++	o->flags |= SEC_LINK_ONCE;
++
+       if (o->reloc_count == 0)
+ 	o->rel_filepos = 0;
+       else
+@@ -1558,6 +1570,34 @@
+   return NULL;
+ }
+ 
++/* Return true if SYM is the comdat symbol of SEC, a link-once section in
++   INPUT_BFD that is not being discarded, and must be output in place.
++   When the section name has no "$", as in objects from MSVC, the comdat
++   symbol is the one that follows the section symbol.  Otherwise it is
++   found by name.  See fill_comdat_hash.  */
++
++static bool
++is_positional_comdat_symbol (struct coff_final_link_info *flaginfo,
++			     bfd *input_bfd, asection *sec,
++			     struct internal_syment *sym)
++{
++  long symndx = sym - flaginfo->internal_syms;
++  struct coff_link_hash_entry *h = obj_coff_sym_hashes (input_bfd)[symndx];
++  struct coff_comdat_info *comdat;
++
++  if ((sec->flags & SEC_LINK_ONCE) == 0
++      || discarded_section (sec)
++      || strchr (bfd_section_name (sec), '$') != NULL)
++    return false;
++
++  comdat = bfd_coff_get_comdat_section (input_bfd, sec);
++  return (comdat != NULL
++	  && comdat->symbol == symndx
++	  && h != NULL
++	  && h->root.type == bfd_link_hash_defined
++	  && h->root.u.def.section == sec);
++}
++
+ /* Link an input file into the linker output file.  This function
+    handles all the sections and relocations of the input file at once.  */
+ 
+@@ -1729,9 +1769,13 @@
+ 	      /* This is a global symbol.  Global symbols come at the
+ 		 end of the symbol table, so skip them for now.
+ 		 Locally defined function symbols, however, are an
+-		 exception, and are not moved to the end.  */
++		 exception, and are not moved to the end.  Neither are
++		 some comdat symbols in a relocatable link.  */
+ 	      global = true;
+-	      if (! ISFCN (isym.n_type))
++	      if (! ISFCN (isym.n_type)
++		  && ! (bfd_link_relocatable (flaginfo->info)
++			&& is_positional_comdat_symbol (flaginfo, input_bfd,
++							*secpp, isymp)))
+ 		skip = true;
+ 	      /* A discarded duplicate is defined elsewhere.  It would be a
+ 		 second, undefined symbol by the same name, and references
+@@ -2418,7 +2462,26 @@
+ 			}
+ 		    }
+ 		}
++	      else if (i == 0
++		       && isymp->n_sclass == C_STAT
++		       && bfd_link_relocatable (flaginfo->info))
++		{
++		  asection *sec = flaginfo->sec_ptrs[indexp
++						     - flaginfo->sym_indices];
+ 
++		  /* The other section has a new number in the output.  */
++		  if (bfd_coff_associative_section_p (input_bfd, sec))
++		    {
++		      int associated
++			= coff_section_data (input_bfd, sec)->associated;
++
++		      sec = coff_section_from_bfd_index (input_bfd,
++							 associated);
++		      auxp->x_scn.x_associated
++			= sec->output_section->target_index;
++		    }
++		}
++
+ 	      if (h == NULL)
+ 		{
+ 		  bfd_coff_swap_aux_out (output_bfd, auxp, isymp->n_type,
+--- a/include/coff/internal.h
++++ b/include/coff/internal.h
+@@ -611,7 +611,7 @@
+     uint16_t x_nreloc;		/* # relocation entries */
+     uint16_t x_nlinno;		/* # line numbers */
+     uint32_t x_checksum;	/* section COMDAT checksum for PE */
+-    uint16_t x_associated;	/* COMDAT associated section index for PE */
++    uint32_t x_associated;	/* COMDAT associated section index for PE */
+     uint8_t x_comdat;		/* COMDAT selection number for PE */
+   } x_scn;
+ 
+--- a/ld/ld.h
++++ b/ld/ld.h
+@@ -269,6 +269,9 @@
+ 
+   bool text_read_only;
+ 
++  /* If TRUE, the emulation's own linker script is in use.  */
++  bool emulation_script;
++
+   bool stats;
+ 
+   /* If set, orphan input sections will be mapped to separate output
+--- a/ld/ldlang.c
++++ b/ld/ldlang.c
+@@ -41,6 +41,7 @@
+ #include "fnmatch.h"
+ #include "demangle.h"
+ #include "hashtab.h"
++#include "coff-bfd.h"
+ #include "elf-bfd.h"
+ #include "bfdver.h"
+ #include <errno.h>
+@@ -398,6 +399,18 @@
+     return !(os != NULL
+ 	     && strcmp (os->name, DISCARD_SECTION_NAME) == 0);
+ 
++  /* MSVC-style COMDAT sections have plain names, like .rdata, and so match
++     the emulation's script.  In a relocatable link, don't combine them
++     with others by the same name.  The next link must be able to discard
++     just that one.  The user's own script may still combine them.  */
++  if (config.emulation_script
++      && bfd_link_relocatable (&link_info)
++      && bfd_get_flavour (sec->owner) == bfd_target_coff_flavour
++      && ((sec->flags & SEC_LINK_ONCE) != 0
++	  || bfd_coff_associative_section_p (sec->owner, sec))
++      && (os == NULL || strcmp (os->name, sec->name) == 0))
++    return true;
++
+   secnam = sec->name;
+   for (unam = unique_section_list; unam; unam = unam->next)
+     if (name_match (unam->name, secnam) == 0)
+--- a/ld/ldmain.c
++++ b/ld/ldmain.c
+@@ -842,6 +842,7 @@
+       int isfile;
+       char *s = ldemul_get_script (&isfile);
+ 
++      config.emulation_script = true;
+       if (isfile)
+ 	ldfile_open_default_command_file (s);
+       else
