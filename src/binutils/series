@@ -11,3 +11,4 @@ separate-comdat-sections.patch
 relocatable-pdata-order.patch
 relocatable-discard-locals.patch
 object-optional-header.patch
+relocatable-bigobj.patch

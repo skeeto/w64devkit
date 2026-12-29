@@ -1,0 +1,64 @@
+Fix ld -r output with 32,767 or more sections
+
+Symbols in a PE object have 16-bit section numbers, so past a certain
+size the output must be in the "bigobj" format. Since Binutils 2.47, BFD
+switches to that format on its own when there are 32,767 sections or
+more. But when it did so for "ld -r", the result was unreadable, though
+ld reported success:
+
+    $ ld -r -o ab.o a.o b.o
+    $ objdump -h ab.o
+    objdump: ab.o: bad string table size 1982095732
+
+Or ld itself crashed. It isn't hard to reach that size, since each
+instance of a C++ function template has at least three sections of its
+own on x64.
+
+BFD switches formats while it computes the file positions of sections,
+but the linker had looked up the size of a symbol before that. It's 18
+bytes in an ordinary object and 20 in a bigobj. The linker then wrote
+the string table over the end of the symbol table, and the buffer in
+which it prepares symbols was too small. Look up the size after the file
+positions are computed.
+
+The same two bytes were also left uninitialized in the auxiliary records
+of all bigobj output, including from the assembler.
+
+---
+ bfd/coffcode.h |    2 +-
+ bfd/cofflink.c |    6 ++++--
+ 2 files changed, 5 insertions(+), 3 deletions(-)
+
+--- a/bfd/coffcode.h
++++ b/bfd/coffcode.h
+@@ -5901,7 +5901,7 @@
+   union internal_auxent * in = (union internal_auxent *) inp;
+   AUXENT_BIGOBJ *ext = (AUXENT_BIGOBJ *) extp;
+ 
+-  memset (ext, 0, AUXESZ);
++  memset (ext, 0, AUXESZ_BIGOBJ);
+ 
+   switch (in_class)
+     {
+--- a/bfd/cofflink.c
++++ b/bfd/cofflink.c
+@@ -764,8 +764,6 @@
+   char strbuf[STRING_SIZE_SIZE];
+   bfd_size_type amt;
+ 
+-  symesz = bfd_coff_symesz (abfd);
+-
+   flaginfo.info = info;
+   flaginfo.output_bfd = abfd;
+   flaginfo.strtab = NULL;
+@@ -800,6 +798,10 @@
+ 	goto error_return;
+     }
+ 
++  /* This must come after computing the file positions, which may switch
++     the output to a bigobj target, where symbols are larger.  */
++  symesz = bfd_coff_symesz (abfd);
++
+   /* Count the line numbers and relocation entries required for the
+      output file.  Set the file positions for the relocs.  */
+   rel_filepos = obj_relocbase (abfd);
