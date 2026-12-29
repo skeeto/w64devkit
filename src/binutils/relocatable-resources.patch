@@ -1,0 +1,171 @@
+Keep .rsrc sections separate in relocatable links
+
+Programs couldn't use their resources if ld -r had combined them from
+more than one object. FindResource() failed, or it found the resource
+but with the wrong contents:
+
+    $ windres a.rc a.o
+    $ windres b.rc b.o
+    $ ld -r -o ab.o a.o b.o
+    $ cc main.c ab.o
+
+A .rsrc section holds a tree of resources, and Windows reads only one,
+so ld merges the trees of its inputs. It did so with -r, too, but at
+that point the addresses in the trees are yet to be relocated. ld took
+them for final, copied the wrong data, and left the relocations behind.
+With string tables, ld itself sometimes crashed.
+
+Don't merge in a relocatable link, and give each .rsrc section its own
+output section. In a combined section, the final link couldn't tell
+where each tree begins, due to the padding between them. It now looks
+for all the .rsrc sections of an object, not just the first, and merges
+them like those of separate objects.
+
+Merging also crashed, even without -r, when three or more objects had a
+resource of the same type and name, such as one in several languages, or
+string tables with nearby IDs. The list of entries was left with a stale
+end after combining two of them.
+
+A linker script that mentions .rsrc may still combine the sections, and
+then only the first tree is used.
+
+---
+ bfd/peXXigen.c        |   30 ++++++++++++++++++++++++------
+ ld/emultempl/pe.em    |    9 ++++++---
+ ld/emultempl/pep.em   |    9 ++++++---
+ ld/scripttempl/pe.sc  |    3 ++-
+ ld/scripttempl/pep.sc |    3 ++-
+ 5 files changed, 40 insertions(+), 14 deletions(-)
+
+--- a/bfd/peXXigen.c
++++ b/bfd/peXXigen.c
+@@ -4061,7 +4061,10 @@
+ 		      entry->next_entry = next->next_entry;
+ 		      chain->num_entries --;
+ 		      if (chain->num_entries < 2)
+-			return;
++			{
++			  chain->last_entry = entry;
++			  return;
++			}
+ 		      next = next->next_entry;
+ 		    }
+ 		  else
+@@ -4128,7 +4131,11 @@
+ 	      entry->next_entry = next->next_entry;
+ 	      chain->num_entries --;
+ 	      if (chain->num_entries < 2)
+-		return;
++		{
++		  /* rsrc_attach_chain needs this.  */
++		  chain->last_entry = entry;
++		  return;
++		}
+ 	      next = next->next_entry;
+ 	    }
+ 	  else
+@@ -4266,11 +4273,19 @@
+        input != NULL;
+        input = input->link.next)
+     {
+-      asection * rsrc_sec = bfd_get_section_by_name (input, ".rsrc");
++      asection * rsrc_sec;
+ 
+-      /* PR 18372 - skip discarded .rsrc sections.  */
+-      if (rsrc_sec != NULL && !discarded_section (rsrc_sec))
++      /* An object from a relocatable link may have several .rsrc sections.
++	 bfd_get_next_section_by_name doesn't return them in order.  */
++      for (rsrc_sec = input->sections;
++	   rsrc_sec != NULL;
++	   rsrc_sec = rsrc_sec->next)
+ 	{
++	  /* PR 18372 - skip discarded .rsrc sections.  */
++	  if (strcmp (rsrc_sec->name, ".rsrc") != 0
++	      || discarded_section (rsrc_sec))
++	    continue;
++
+ 	  if (num_input_rsrc == max_num_input_rsrc)
+ 	    {
+ 	      max_num_input_rsrc += 10;
+@@ -4752,7 +4767,10 @@
+   }
+ #endif
+ 
+-  rsrc_process_section (abfd, pfinfo);
++  /* In a relocatable link there is one resource tree per section, and its
++     leaves must stay with their relocations.  */
++  if (!bfd_link_relocatable (info))
++    rsrc_process_section (abfd, pfinfo);
+ 
+   /* If we couldn't find idata$2, we either have an excessively
+      trivial program or are in DEEP trouble; we have to assume trivial
+--- a/ld/emultempl/pe.em
++++ b/ld/emultempl/pe.em
+@@ -2177,14 +2177,17 @@
+ 
+ 	/* In a relocatable link, don't combine a link-once section with
+ 	   others by the same name.  The next link must be able to discard
+-	   just that one.  */
++	   just that one.  Don't combine .rsrc sections, either.  The final
++	   link merges their resource trees, and has only the sections to
++	   tell where each begins.  */
+ 	if (os->bfd_section != NULL
+ 	    && (os->bfd_section->flags == 0
+ 		|| ((s->flags ^ os->bfd_section->flags)
+ 		    & (SEC_LOAD | SEC_ALLOC)) == 0)
+ 	    && (!bfd_link_relocatable (&link_info)
+-		|| ((s->flags | os->bfd_section->flags)
+-		    & SEC_LINK_ONCE) == 0))
++		|| (((s->flags | os->bfd_section->flags)
++		     & SEC_LINK_ONCE) == 0
++		    && strcmp (secname, ".rsrc") != 0)))
+ 	  {
+ 	    /* We already have an output section statement with this
+ 	       name, and its bfd section has compatible flags.
+--- a/ld/emultempl/pep.em
++++ b/ld/emultempl/pep.em
+@@ -2018,14 +2018,17 @@
+ 
+ 	/* In a relocatable link, don't combine a link-once section with
+ 	   others by the same name.  The next link must be able to discard
+-	   just that one.  */
++	   just that one.  Don't combine .rsrc sections, either.  The final
++	   link merges their resource trees, and has only the sections to
++	   tell where each begins.  */
+ 	if (os->bfd_section != NULL
+ 	    && (os->bfd_section->flags == 0
+ 		|| ((s->flags ^ os->bfd_section->flags)
+ 		    & (SEC_LOAD | SEC_ALLOC)) == 0)
+ 	    && (!bfd_link_relocatable (&link_info)
+-		|| ((s->flags | os->bfd_section->flags)
+-		    & SEC_LINK_ONCE) == 0))
++		|| (((s->flags | os->bfd_section->flags)
++		     & SEC_LINK_ONCE) == 0
++		    && strcmp (secname, ".rsrc") != 0)))
+ 	  {
+ 	    /* We already have an output section statement with this
+ 	       name, and its bfd section has compatible flags.
+--- a/ld/scripttempl/pe.sc
++++ b/ld/scripttempl/pe.sc
+@@ -83,7 +83,8 @@
+   R_CRT_XT=
+   R_CRT_XD=
+   R_TLS='*(.tls)'
+-  R_RSRC='*(.rsrc)'
++  # Each .rsrc section must stay separate, see place_orphan.
++  R_RSRC=
+ fi
+ 
+ cat <<EOF
+--- a/ld/scripttempl/pep.sc
++++ b/ld/scripttempl/pep.sc
+@@ -85,7 +85,8 @@
+   R_CRT_XT=
+   R_CRT_XD=
+   R_TLS='*(.tls)'
+-  R_RSRC='*(.rsrc)'
++  # Each .rsrc section must stay separate, see place_orphan.
++  R_RSRC=
+ fi
+ 
+ cat <<EOF
