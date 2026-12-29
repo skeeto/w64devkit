@@ -1,0 +1,180 @@
+Don't write an optional header to PE object files
+
+An input to "ld -r" may define the entry point, such as mainCRTStartup,
+or a symbol given with -e. Unless that's at the start of its output
+section, BFD then recorded the start address in an optional header, as
+in an image, and also laid out the object like an image. Sections lost
+their alignment, and were padded, even .pdata, which is an array. On x64
+the final program crashed when throwing an exception.
+
+The bigobj format has no place for such a header, so the section headers
+that followed were misread, and the object was useless:
+
+    $ objdump -h all.o
+      0 ^K^B^B/       00000004  0000000000000000 ...
+
+The output becomes a bigobj on its own when it has 32,767 sections or
+more, so this may happen without asking for the format.
+
+Omit the header, and with it the start address, from all PE objects, not
+just bigobj. Images aren't affected. This is a backport of upstream
+commit 8a117729a8bc.
+
+---
+ bfd/coff-aarch64.c     |    4 ++--
+ bfd/coff-i386.c        |    4 ++--
+ bfd/coff-ia64.c        |    2 +-
+ bfd/coff-loongarch64.c |    2 +-
+ bfd/coff-riscv64.c     |    2 +-
+ bfd/coff-x86_64.c      |    4 ++--
+ bfd/coffcode.h         |   18 ++++++++++++++----
+ 7 files changed, 23 insertions(+), 13 deletions(-)
+
+--- a/bfd/coff-aarch64.c
++++ b/bfd/coff-aarch64.c
+@@ -954,7 +954,7 @@
+   BFD_ENDIAN_LITTLE,		/* Data byte order is little.  */
+   BFD_ENDIAN_LITTLE,		/* Header byte order is little.  */
+ 
+-  (HAS_RELOC | EXEC_P		/* Object flags.  */
++  (HAS_RELOC | COFF_EXEC_P	/* Object flags.  */
+    | HAS_LINENO | HAS_DEBUG
+    | HAS_SYMS | HAS_LOCALS | WP_TEXT | D_PAGED | BFD_COMPRESS | BFD_DECOMPRESS),
+ 
+@@ -1028,7 +1028,7 @@
+   BFD_ENDIAN_LITTLE,		/* Data byte order is little.  */
+   BFD_ENDIAN_LITTLE,		/* Header byte order is little.  */
+ 
+-  (HAS_RELOC | EXEC_P		/* Object flags.  */
++  (HAS_RELOC | COFF_EXEC_P	/* Object flags.  */
+    | HAS_LINENO | HAS_DEBUG
+    | HAS_SYMS | HAS_LOCALS | WP_TEXT | D_PAGED | BFD_COMPRESS | BFD_DECOMPRESS),
+ 
+--- a/bfd/coff-i386.c
++++ b/bfd/coff-i386.c
+@@ -721,7 +721,7 @@
+   BFD_ENDIAN_LITTLE,		/* data byte order is little */
+   BFD_ENDIAN_LITTLE,		/* header byte order is little */
+ 
+-  (HAS_RELOC | EXEC_P |		/* object flags */
++  (HAS_RELOC | COFF_EXEC_P |	/* object flags */
+    HAS_LINENO | HAS_DEBUG |
+    HAS_SYMS | HAS_LOCALS | WP_TEXT | D_PAGED | BFD_COMPRESS | BFD_DECOMPRESS ),
+ 
+@@ -801,7 +801,7 @@
+   BFD_ENDIAN_LITTLE,		/* data byte order is little */
+   BFD_ENDIAN_LITTLE,		/* header byte order is little */
+ 
+-  (HAS_RELOC | EXEC_P |		/* object flags */
++  (HAS_RELOC | COFF_EXEC_P |	/* object flags */
+    HAS_LINENO | HAS_DEBUG |
+    HAS_SYMS | HAS_LOCALS | WP_TEXT | D_PAGED | BFD_COMPRESS | BFD_DECOMPRESS ),
+ 
+--- a/bfd/coff-ia64.c
++++ b/bfd/coff-ia64.c
+@@ -152,7 +152,7 @@
+   BFD_ENDIAN_LITTLE,		/* data byte order is little */
+   BFD_ENDIAN_LITTLE,		/* header byte order is little */
+ 
+-  (HAS_RELOC | EXEC_P		/* object flags */
++  (HAS_RELOC | COFF_EXEC_P	/* object flags */
+    | HAS_LINENO | HAS_DEBUG
+    | HAS_SYMS | HAS_LOCALS | WP_TEXT | D_PAGED),
+ 
+--- a/bfd/coff-loongarch64.c
++++ b/bfd/coff-loongarch64.c
+@@ -96,7 +96,7 @@
+   BFD_ENDIAN_LITTLE,		/* Data byte order is little.  */
+   BFD_ENDIAN_LITTLE,		/* Header byte order is little.  */
+ 
+-  (HAS_RELOC | EXEC_P		/* Object flags.  */
++  (HAS_RELOC | COFF_EXEC_P	/* Object flags.  */
+    | HAS_LINENO | HAS_DEBUG
+    | HAS_SYMS | HAS_LOCALS | WP_TEXT | D_PAGED | BFD_COMPRESS | BFD_DECOMPRESS),
+ 
+--- a/bfd/coff-riscv64.c
++++ b/bfd/coff-riscv64.c
+@@ -69,7 +69,7 @@
+   BFD_ENDIAN_LITTLE,		/* Data byte order is little.  */
+   BFD_ENDIAN_LITTLE,		/* Header byte order is little.  */
+ 
+-  (HAS_RELOC | EXEC_P		/* Object flags.  */
++  (HAS_RELOC | COFF_EXEC_P	/* Object flags.  */
+    | HAS_LINENO | HAS_DEBUG
+    | HAS_SYMS | HAS_LOCALS | WP_TEXT | D_PAGED | BFD_COMPRESS | BFD_DECOMPRESS),
+ 
+--- a/bfd/coff-x86_64.c
++++ b/bfd/coff-x86_64.c
+@@ -908,7 +908,7 @@
+   BFD_ENDIAN_LITTLE,		/* Data byte order is little.  */
+   BFD_ENDIAN_LITTLE,		/* Header byte order is little.  */
+ 
+-  (HAS_RELOC | EXEC_P		/* Object flags.  */
++  (HAS_RELOC | COFF_EXEC_P	/* Object flags.  */
+    | HAS_LINENO | HAS_DEBUG
+    | HAS_SYMS | HAS_LOCALS | WP_TEXT | D_PAGED | BFD_COMPRESS | BFD_DECOMPRESS),
+ 
+@@ -982,7 +982,7 @@
+   BFD_ENDIAN_LITTLE,		/* Data byte order is little.  */
+   BFD_ENDIAN_LITTLE,		/* Header byte order is little.  */
+ 
+-  (HAS_RELOC | EXEC_P		/* Object flags.  */
++  (HAS_RELOC | COFF_EXEC_P	/* Object flags.  */
+    | HAS_LINENO | HAS_DEBUG
+    | HAS_SYMS | HAS_LOCALS | WP_TEXT | D_PAGED | BFD_COMPRESS | BFD_DECOMPRESS),
+ 
+--- a/bfd/coffcode.h
++++ b/bfd/coffcode.h
+@@ -376,6 +376,12 @@
+ # define COFF_WITH_EXTENDED_RELOC_COUNTER
+ #endif
+ 
++#if defined(COFF_WITH_PE) && !defined(COFF_IMAGE_WITH_PE)
++# define COFF_EXEC_P 0
++#else
++# define COFF_EXEC_P EXEC_P
++#endif
++
+ #if defined (COFF_LONG_SECTION_NAMES)
+ /* Needed to expand the inputs to BLANKOR1TOODD.  */
+ #define COFFLONGSECTIONCATHELPER(x,y)    x ## y
+@@ -3049,7 +3055,11 @@
+     }
+ #endif
+ 
+-  if (bfd_get_start_address (abfd))
++  if (!(bfd_applicable_file_flags (abfd) & EXEC_P))
++    /* ld may have requested the executable flag even if not supported by
++       the target format.  */
++    abfd->flags &= ~EXEC_P;
++  else if (bfd_get_start_address (abfd))
+     /*  A start address may have been added to the original file. In this
+ 	case it will need an optional header to record it.  */
+     abfd->flags |= EXEC_P;
+@@ -6082,7 +6092,7 @@
+   BFD_ENDIAN_BIG,		/* Data byte order is big.  */		\
+   BFD_ENDIAN_BIG,		/* Header byte order is big.  */	\
+   /* object flags */							\
+-  (HAS_RELOC | EXEC_P | HAS_LINENO | HAS_DEBUG |			\
++  (HAS_RELOC | COFF_EXEC_P | HAS_LINENO | HAS_DEBUG |			\
+    HAS_SYMS | HAS_LOCALS | WP_TEXT | EXTRA_O_FLAGS),			\
+   /* section flags */							\
+   (SEC_HAS_CONTENTS | SEC_ALLOC | SEC_LOAD | SEC_RELOC | EXTRA_S_FLAGS  \
+@@ -6146,7 +6156,7 @@
+   BFD_ENDIAN_LITTLE,		/* Data byte order is little.  */	\
+   BFD_ENDIAN_BIG,		/* Header byte order is big.  */	\
+   /* object flags */							\
+-  (HAS_RELOC | EXEC_P | HAS_LINENO | HAS_DEBUG |			\
++  (HAS_RELOC | COFF_EXEC_P | HAS_LINENO | HAS_DEBUG |			\
+    HAS_SYMS | HAS_LOCALS | WP_TEXT | EXTRA_O_FLAGS),			\
+   /* section flags */							\
+   (SEC_HAS_CONTENTS | SEC_ALLOC | SEC_LOAD | SEC_RELOC | EXTRA_S_FLAGS  \
+@@ -6210,7 +6220,7 @@
+   BFD_ENDIAN_LITTLE,		/* Data byte order is little.  */	\
+   BFD_ENDIAN_LITTLE,		/* Header byte order is little.  */	\
+ 	/* object flags */						\
+-  (HAS_RELOC | EXEC_P | HAS_LINENO | HAS_DEBUG |			\
++  (HAS_RELOC | COFF_EXEC_P | HAS_LINENO | HAS_DEBUG |			\
+    HAS_SYMS | HAS_LOCALS | WP_TEXT | EXTRA_O_FLAGS),			\
+ 	/* section flags */						\
+   (SEC_HAS_CONTENTS | SEC_ALLOC | SEC_LOAD | SEC_RELOC | EXTRA_S_FLAGS  \
