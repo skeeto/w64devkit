@@ -1,0 +1,136 @@
+Collect unwind info along with its function
+
+With --gc-sections, ld always kept the .pdata and .xdata sections, the
+x64 unwind info, but did not consider what they refer to. The default
+linker script hides this in a final link, where all unwind info is a
+root, and so are all the functions that it describes. In a relocatable
+link this doesn't apply to sections like .pdata$foo, which come from
+inline functions, templates, and -ffunction-sections. ld dropped the
+unused functions but kept their unwind info. It also dropped data that
+only the unwind info of other functions refers to, such as pointers to
+the types they catch. The next link then failed:
+
+    $ c++ -c -ffunction-sections a.cc b.cc
+    $ ld -r --gc-sections -u main -o ab.o a.o b.o
+    $ c++ ab.o
+    ab.o:a.cc:(.pdata$dead+0x0): relocation truncated to fit:
+    IMAGE_REL_AMD64_ADDR32NB against `.text$dead'
+
+Unwind info refers to its function, not the other way around, so the
+usual marking doesn't find it. After marking everything else, mark each
+.pdata section that refers to a marked section, which in turn marks its
+.xdata section, exception handler, and exception table. Repeat while
+that finds more. Then collect unwind info like any other section.
+
+The default final link on x64 is unchanged, and still keeps all
+functions that have unwind info. With a linker script that doesn't KEEP
+.pdata and .xdata, such as the default one on x86 for .xdata, it now
+collects those that nothing refers to.
+
+On both x86 and x64, relocatable links with --gc-sections also dropped
+the .CRT$X sections, pointers to initializers and TLS callbacks, which
+then silently did not run. The default script only keeps these in a
+final link, too. Treat them as roots, like .ctors and .dtors.
+
+---
+ bfd/coffgen.c |   67 +++++++++++++++++++++++++++++++++++++++++++++++++++++++---
+ 1 file changed, 64 insertions(+), 3 deletions(-)
+
+--- a/bfd/coffgen.c
++++ b/bfd/coffgen.c
+@@ -3078,7 +3078,66 @@
+   return ret;
+ }
+ 
++/* Functions do not refer to their unwind info, but it refers to the
++   functions that it describes.  Mark each .pdata section that refers to
++   a marked section, and so also its .xdata section, exception handler,
++   and language-specific data.  These may in turn lead to more functions,
++   so repeat until there is nothing left to mark.  */
++
+ static bool
++coff_gc_mark_pdata (struct bfd_link_info *info,
++		    coff_gc_mark_hook_fn gc_mark_hook)
++{
++  bool again;
++
++  do
++    {
++      bfd *sub;
++
++      again = false;
++      for (sub = info->input_bfds; sub != NULL; sub = sub->link.next)
++	{
++	  asection *o;
++
++	  if (bfd_get_flavour (sub) != bfd_target_coff_flavour)
++	    continue;
++
++	  for (o = sub->sections; o != NULL; o = o->next)
++	    {
++	      struct coff_reloc_cookie cookie;
++	      bool keep = false;
++
++	      if (o->gc_mark
++		  || !startswith (o->name, ".pdata")
++		  || (o->flags & (SEC_EXCLUDE | SEC_RELOC)) != SEC_RELOC)
++		continue;
++
++	      if (!init_reloc_cookie_for_section (&cookie, info, o))
++		return false;
++	      for (; !keep && cookie.rel < cookie.relend; cookie.rel++)
++		{
++		  asection *rsec = _bfd_coff_gc_mark_rsec (info, o,
++							   gc_mark_hook,
++							   &cookie);
++		  keep = rsec != NULL && rsec->gc_mark;
++		}
++	      fini_reloc_cookie_for_section (&cookie, o);
++
++	      if (keep)
++		{
++		  if (!_bfd_coff_gc_mark (info, o, gc_mark_hook))
++		    return false;
++		  again = true;
++		}
++	    }
++	}
++    }
++  while (again);
++
++  return true;
++}
++
++static bool
+ _bfd_coff_gc_mark_extra_sections (struct bfd_link_info *info,
+ 				  coff_gc_mark_hook_fn mark_hook ATTRIBUTE_UNUSED)
+ {
+@@ -3177,8 +3236,6 @@
+ 	      || (o->flags & (SEC_ALLOC | SEC_LOAD | SEC_RELOC)) == 0)
+ 	    o->gc_mark = 1;
+ 	  else if (startswith (o->name, ".idata")
+-		   || startswith (o->name, ".pdata")
+-		   || startswith (o->name, ".xdata")
+ 		   || is_subsection (o->name, ".didat")
+ 		   || startswith (o->name, ".rsrc"))
+ 	    o->gc_mark = 1;
+@@ -3293,7 +3350,8 @@
+ 	  if (((o->flags & (SEC_EXCLUDE | SEC_KEEP)) == SEC_KEEP
+ 	       || startswith (o->name, ".vectors")
+ 	       || startswith (o->name, ".ctors")
+-	       || startswith (o->name, ".dtors"))
++	       || startswith (o->name, ".dtors")
++	       || startswith (o->name, ".CRT$X"))
+ 	      && !o->gc_mark)
+ 	    {
+ 	      if (!_bfd_coff_gc_mark (info, o, _bfd_coff_gc_mark_hook))
+@@ -3302,6 +3360,9 @@
+ 	}
+     }
+ 
++  if (!coff_gc_mark_pdata (info, _bfd_coff_gc_mark_hook))
++    return false;
++
+   /* Allow the backend to mark additional target specific sections.  */
+   _bfd_coff_gc_mark_extra_sections (info, _bfd_coff_gc_mark_hook);
+ 
