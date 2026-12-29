@@ -21,3 +21,4 @@ relocatable-gc-unwind.patch
 relocatable-gc-symbols.patch
 gc-weak-externals.patch
 relocatable-weak-externals.patch
+localized-weak-symbols.patch

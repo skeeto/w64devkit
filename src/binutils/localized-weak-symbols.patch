@@ -1,0 +1,272 @@
+Define weak symbols when localizing them
+
+Objects with weak functions or variables broke when hiding symbols with
+--keep-global-symbol or --localize-symbol. Calls to a weak function went
+to address zero, without a complaint from the linker:
+
+    $ cat lib.c
+    __attribute__((weak)) int f(void) { return 7; }
+    int api(void) { return f(); }
+    $ cc -c lib.c
+    $ objcopy --keep-global-symbol=api lib.o
+
+In PE objects, a weak definition is an undefined symbol that refers to
+another symbol, such as .weak.f.api, which has the actual definition.
+objcopy never localizes undefined symbols, so f remained a weak external
+symbol. But .weak.f.api did become local, and ld only considers global
+symbols here.
+
+When localizing a weak symbol that has a definition, turn it into an
+ordinary symbol with that definition, then make it local as usual. It
+also means that the rest of the program can no longer override it.
+
+The exception is an alias of a COMDAT function which itself stays
+global. The alias then remains weak and global, since the next link may
+discard that function in favor of another copy.
+
+If the weak symbol itself is to stay global, then so must the symbol
+that it refers to, even if --keep-global-symbol doesn't list it. Its
+name ends in that of another symbol in the file, in order to be unique.
+That one may be hidden now, and other objects may have one by the same
+name, so append the name of one that isn't hidden, as in
+.weak.f.helper.api.
+
+With --localize-symbol, some of this only happens if an option names the
+symbol with the definition, too, such as -w --localize-symbol='.weak.*'.
+
+---
+ bfd/coff-bfd.c     |   44 ++++++++++++++++++++
+ bfd/coff-bfd.h     |    4 +
+ binutils/objcopy.c |  114 +++++++++++++++++++++++++++++++++++++++++++++++++++--
+ 3 files changed, 159 insertions(+), 3 deletions(-)
+
+--- a/bfd/coff-bfd.c
++++ b/bfd/coff-bfd.c
+@@ -157,3 +157,47 @@
+ 	  && !(fallback->u.syment.n_scnum == N_ABS
+ 	       && fallback->u.syment.n_value == 0));
+ }
++
++/* If SYMBOL is a PE weak external with a real fallback definition, return
++   the symbol that has it, otherwise NULL.  */
++
++asymbol *
++bfd_coff_pe_weak_external_fallback (bfd *abfd, asymbol *symbol)
++{
++  combined_entry_type *native, *fallback;
++
++  if (!bfd_coff_pe_weak_external_has_real_fallback (abfd, symbol))
++    return NULL;
++
++  native = coff_symbol_from (symbol)->native;
++  if (native[1].fix_tag)
++    fallback = (combined_entry_type *) native[1].u.auxent.x_sym.x_tagndx.p;
++  else
++    fallback = (obj_raw_syments (abfd)
++		+ native[1].u.auxent.x_sym.x_tagndx.u32);
++  return &(obj_symbols (abfd)
++	   + obj_convert (abfd)[fallback - obj_raw_syments (abfd)])->symbol;
++}
++
++/* If SYMBOL is a PE weak external with a real fallback definition, turn it
++   into an ordinary symbol with that definition, and return TRUE.  */
++
++bool
++bfd_coff_pe_define_weak_external (bfd *abfd, asymbol *symbol)
++{
++  asymbol *fallback = bfd_coff_pe_weak_external_fallback (abfd, symbol);
++  struct internal_syment *sym, *def;
++
++  if (fallback == NULL || bfd_is_und_section (bfd_asymbol_section (fallback)))
++    return false;
++
++  symbol->section = fallback->section;
++  symbol->value = fallback->value;
++  sym = &coff_symbol_from (symbol)->native->u.syment;
++  def = &coff_symbol_from (fallback)->native->u.syment;
++  sym->n_scnum = def->n_scnum;
++  sym->n_value = def->n_value;
++  sym->n_sclass = C_EXT;
++  sym->n_numaux = 0;
++  return true;
++}
+--- a/bfd/coff-bfd.h
++++ b/bfd/coff-bfd.h
+@@ -81,6 +81,10 @@
+ extern bool bfd_coff_get_auxent
+   (bfd *, struct bfd_symbol *, int, union internal_auxent *);
+ 
++extern bool bfd_coff_pe_define_weak_external
++  (bfd *, struct bfd_symbol *);
++extern struct bfd_symbol *bfd_coff_pe_weak_external_fallback
++  (bfd *, struct bfd_symbol *);
+ extern bool bfd_coff_pe_weak_external_has_real_fallback
+   (bfd *, struct bfd_symbol *);
+ 
+--- a/binutils/objcopy.c
++++ b/binutils/objcopy.c
+@@ -1290,6 +1290,17 @@
+   return htab_find (htab, name) != NULL;
+ }
+ 
++/* Return TRUE if --localize-symbol or --keep-global-symbol applies to the
++   global symbol NAME.  */
++
++static bool
++is_localized_symbol (const char *name)
++{
++  return (is_specified_symbol (name, localize_specific_htab)
++	  || (htab_elements (keepglobal_specific_htab) != 0
++	      && ! is_specified_symbol (name, keepglobal_specific_htab)));
++}
++
+ /* Return TRUE if the section is a DWO section.  */
+ 
+ static bool
+@@ -1633,6 +1644,25 @@
+   return *name != '\0' ? strpbrk (name + 1, "$.") : NULL;
+ }
+ 
++/* Return TRUE if the next link may discard the section that defines SYM in
++   favor of another object's copy, even after localizing symbols.  Presume
++   that SYM is the comdat symbol if BFD does not know it, as is the case if
++   gas made SYM for a weak definition in a section of its own.  */
++
++static bool
++may_be_discarded (bfd *abfd, asymbol *sym)
++{
++  asection *sec = bfd_asymbol_section (sym);
++  struct coff_comdat_info *comdat;
++  const char *name;
++
++  if ((bfd_section_flags (sec) & SEC_LINK_ONCE) == 0)
++    return false;
++  comdat = bfd_coff_get_comdat_section (abfd, sec);
++  name = comdat != NULL ? comdat->name : bfd_asymbol_name (sym);
++  return ! is_localized_symbol (lookup_sym_redefinition (name));
++}
++
+ /* Choose which symbol entries to copy; put the result in OSYMS.
+    We don't copy in place, because that confuses the relocs.
+    Update the number of symbols to print.  */
+@@ -1645,13 +1675,50 @@
+   long src_count = 0, dst_count = 0;
+   int relocatable = (abfd->flags & (EXEC_P | DYNAMIC)) == 0;
+   htab_t local_comdats = NULL;
++  htab_t weak_defaults = NULL;
++  const char *unique = NULL;
+ 
++  /* The linker ignores the default of a PE weak external if it is a local
++     symbol, so keep the defaults global for those that remain so.  Also
++     find a symbol that no other object may define.  */
++  if (htab_elements (localize_specific_htab) != 0
++      || htab_elements (keepglobal_specific_htab) != 0)
++    for (long i = 0; i < *symcount; i++)
++      {
++	const char *name
++	  = lookup_sym_redefinition (bfd_asymbol_name (isyms[i]));
++	bool localized = is_localized_symbol (name);
++	asymbol *def;
++
++	if (unique == NULL
++	    && ! localized
++	    && (isyms[i]->flags & BSF_GLOBAL) != 0
++	    && ! bfd_is_und_section (bfd_asymbol_section (isyms[i]))
++	    && (bfd_section_flags (bfd_asymbol_section (isyms[i]))
++		& SEC_LINK_ONCE) == 0)
++	  unique = name;
++
++	if ((isyms[i]->flags & BSF_WEAK) == 0)
++	  continue;
++	def = bfd_coff_pe_weak_external_fallback (abfd, isyms[i]);
++	if (def == NULL
++	    || (localized && ! may_be_discarded (abfd, def)))
++	  continue;
++	if (weak_defaults == NULL)
++	  weak_defaults = htab_create_alloc (16, htab_hash_pointer,
++					     htab_eq_pointer, NULL,
++					     xcalloc, free);
++	*htab_find_slot (weak_defaults, def, INSERT) = def;
++      }
++
+   for (; src_count < *symcount; src_count++)
+     {
+       asymbol *sym = from[src_count];
+       flagword flags = sym->flags;
+       char *name = (char *) bfd_asymbol_name (sym);
+       bool comdat_symbol = is_coff_comdat_symbol (abfd, sym);
++      bool weak_default = (weak_defaults != NULL
++			   && htab_find (weak_defaults, sym) != NULL);
+       bool keep;
+       bool used_in_reloc = false;
+       bool undefined;
+@@ -1811,11 +1878,30 @@
+ 
+       if (keep)
+ 	{
++	  /* A PE weak definition is an undefined symbol that names another
++	     to use by default.  To hide it, define it as that one.  This
++	     isn't possible if its section is being removed, or if the next
++	     link may discard it in favor of another copy.  */
++	  if (undefined
++	      && (flags & BSF_WEAK) != 0
++	      && is_localized_symbol (name))
++	    {
++	      asymbol *def = bfd_coff_pe_weak_external_fallback (abfd, sym);
++
++	      if (def != NULL
++		  && ! is_strip_section (abfd, bfd_asymbol_section (def))
++		  && ! may_be_discarded (abfd, def)
++		  && ((bfd_section_flags (bfd_asymbol_section (def))
++		       & SEC_LINK_ONCE) == 0
++		      || weak_defaults == NULL
++		      || htab_find (weak_defaults, def) == NULL)
++		  && bfd_coff_pe_define_weak_external (abfd, sym))
++		undefined = false;
++	    }
++
+ 	  if (!undefined
+ 	      && (flags & (BSF_GLOBAL | BSF_WEAK))
+-	      && (is_specified_symbol (name, localize_specific_htab)
+-		  || (htab_elements (keepglobal_specific_htab) != 0
+-		      && ! is_specified_symbol (name, keepglobal_specific_htab))
++	      && ((is_localized_symbol (name) && !weak_default)
+ 		  || (localize_hidden && is_hidden_symbol (sym))))
+ 	    {
+ 	      flags &= ~(BSF_GLOBAL | BSF_WEAK);
+@@ -1850,6 +1936,25 @@
+ 	      flags |= BSF_GLOBAL;
+ 	    }
+ 
++	  /* The name of a default ends in that of another symbol, in order
++	     to be unique.  If it would have been localized, then that one
++	     probably is, so append the name of one that remains global.  */
++	  if (weak_default
++	      && ! comdat_symbol
++	      && unique != NULL
++	      && is_localized_symbol (name))
++	    {
++	      size_t len = strlen (name), ulen = strlen (unique);
++
++	      if (len <= ulen + 1
++		  || name[len - ulen - 1] != '.'
++		  || strcmp (name + len - ulen, unique) != 0)
++		{
++		  name = concat (name, ".", unique, (const char *) NULL);
++		  bfd_set_asymbol_name (sym, name);
++		}
++	    }
++
+ 	  if (((flags & (BSF_GLOBAL | BSF_GNU_UNIQUE))
+ 	       || undefined)
+ 	      && (weaken || is_specified_symbol (name, weaken_specific_htab)))
+@@ -1880,6 +1985,9 @@
+ 	}
+     }
+ 
++  if (weak_defaults != NULL)
++    htab_delete (weak_defaults);
++
+   /* Unwind info is in link-once sections without a comdat symbol, only
+      named after their function's section.  Keep them together.  */
+   if (local_comdats != NULL)
