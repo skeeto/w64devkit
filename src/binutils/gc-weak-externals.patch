@@ -1,0 +1,73 @@
+Keep weak functions in use with --gc-sections
+
+With --gc-sections, ld removed functions and variables defined as weak,
+even though they were in use, if any reference to them came from another
+object that doesn't declare them weak. The program then crashed:
+
+    $ cat weak.c
+    __attribute__((weak)) int f(void) { return 0; }
+    $ cat main.c
+    int f(void);
+    int main(void) { return f(); }
+    $ cc -m32 -ffunction-sections -Wl,--gc-sections main.c weak.c
+
+In PE objects, a weak definition is an undefined symbol that refers to
+another symbol. ld followed this reference only as long as the symbol
+was weak and undefined, but such a strong reference makes it an ordinary
+undefined symbol. Relocations already account for this.
+
+Also follow it for symbols named by options like -u, so that a weak
+function can be a root. A relocatable link still requires at least one
+root that isn't weak.
+
+---
+ bfd/coffgen.c |   21 ++++++++++++++++++---
+ 1 file changed, 18 insertions(+), 3 deletions(-)
+
+--- a/bfd/coffgen.c
++++ b/bfd/coffgen.c
+@@ -2959,6 +2959,8 @@
+ 	case bfd_link_hash_common:
+ 	  return h->root.u.c.p->section;
+ 
++	case bfd_link_hash_undefined:
++	  /* It is not undefweak if there is also a strong reference.  */
+ 	case bfd_link_hash_undefweak:
+ 	  if (h->symbol_class == C_NT_WEAK && h->numaux == 1)
+ 	    {
+@@ -2970,12 +2972,17 @@
+ 	      if (symndx2 < obj_raw_syment_count (h->auxbfd))
+ 		h2 = obj_coff_sym_hashes (h->auxbfd)[symndx2];
+ 
+-	      if (h2 && h2->root.type != bfd_link_hash_undefined)
+-		return  h2->root.u.def.section;
++	      while (h2 != NULL
++		     && (h2->root.type == bfd_link_hash_indirect
++			 || h2->root.type == bfd_link_hash_warning))
++		h2 = (struct coff_link_hash_entry *) h2->root.u.i.link;
++	      if (h2 != NULL
++		  && (h2->root.type == bfd_link_hash_defined
++		      || h2->root.type == bfd_link_hash_defweak))
++		return h2->root.u.def.section;
+ 	    }
+ 	  break;
+ 
+-	case bfd_link_hash_undefined:
+ 	default:
+ 	  break;
+ 	}
+@@ -3313,6 +3320,14 @@
+ 	      || h->root.type == bfd_link_hash_defweak)
+ 	  && !bfd_is_abs_section (h->root.u.def.section))
+ 	h->root.u.def.section->flags |= SEC_KEEP;
++      else if (h != NULL)
++	{
++	  /* This finds the default of a PE weak external.  */
++	  asection *sec = _bfd_coff_gc_mark_hook (NULL, info, NULL, h, NULL);
++
++	  if (sec != NULL && !bfd_is_const_section (sec))
++	    sec->flags |= SEC_KEEP;
++	}
+     }
+ }
+ 

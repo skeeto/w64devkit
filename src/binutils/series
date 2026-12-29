@@ -19,3 +19,4 @@ relocatable-duplicate-functions.patch
 objcopy-relocation-symbols.patch
 relocatable-gc-unwind.patch
 relocatable-gc-symbols.patch
+gc-weak-externals.patch
