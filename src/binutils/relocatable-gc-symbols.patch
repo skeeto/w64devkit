@@ -1,0 +1,157 @@
+Drop symbols of collected sections from ld -r output
+
+With both -r and --gc-sections, ld dropped unused sections but not their
+symbols, which became undefined. The next link then complained that
+"local symbol `foo' has no section". If a static function was dropped
+but another object had one by the same name in use, then objcopy and
+strip confused the two, and calls went astray. A weak function left a
+weak symbol without a definition, which hid the definition in another
+object.
+
+Leave out these symbols unless a relocation refers to them, normally
+from debug information. Then make it a local, absolute symbol with the
+value zero, so that neither the next link nor objcopy looks for it by
+name. If several objects define a weak symbol, only the first definition
+counts. Symbols that were undefined to begin with remain, even if only
+collected functions refer to them.
+
+Skipping more symbols makes it more likely to reach the end of an array
+where ld looks for the next remaining symbol. It read one element past
+the end, though without using it, so also reorder that check.
+
+---
+ bfd/cofflink.c |   88 ++++++++++++++++++++++++++++++++++++++++++++++++++++++---
+ 1 file changed, 84 insertions(+), 4 deletions(-)
+
+--- a/bfd/cofflink.c
++++ b/bfd/cofflink.c
+@@ -1726,6 +1726,19 @@
+ 		skip = true;
+ 	      break;
+ 	    }
++
++	  /* Without its section, a symbol would be undefined in the output.
++	     The next link may then look for it elsewhere, and objcopy may
++	     confuse it with others by the same name.  If only the debug
++	     information refers to a global symbol, then output it later as
++	     a local symbol, see coff_gc_sweep_symbol.  */
++	  if (flaginfo->info->gc_sections
++	      && bfd_link_relocatable (flaginfo->info)
++	      && obj_pe (output_bfd)
++	      && isym.n_scnum > 0
++	      && discarded_section (*secpp)
++	      && (global || ! dont_skip_symbol))
++	    skip = true;
+ 	}
+ 
+ #ifndef COFF_WITH_PE
+@@ -2039,6 +2052,17 @@
+ 
+ 		isym.n_scnum = s->output_section->target_index;
+ 		isym.n_value += s->output_offset;
++		/* A symbol with a value but no section would be common.  If
++		   the section was collected, also make it absolute, or else
++		   objcopy may mistake it for another by the same name.  */
++		if (isym.n_scnum == N_UNDEF
++		    && bfd_link_relocatable (flaginfo->info)
++		    && obj_pe (output_bfd))
++		  {
++		    isym.n_value = 0;
++		    if (flaginfo->info->gc_sections)
++		      isym.n_scnum = N_ABS;
++		  }
+ 		if (! obj_pe (input_bfd))
+ 		  isym.n_value -= s->vma;
+ 		if (! obj_pe (flaginfo->output_bfd))
+@@ -2244,10 +2268,11 @@
+ 			     the index of the next symbol we are going
+ 			     to include.  I don't know if this is
+ 			     entirely right.  */
+-			  while ((flaginfo->sym_indices[indx] < 0
+-				  || ((bfd_size_type) flaginfo->sym_indices[indx]
+-				      < syment_base))
+-				 && indx < obj_raw_syment_count (input_bfd))
++			  while (indx < obj_raw_syment_count (input_bfd)
++				 && (flaginfo->sym_indices[indx] < 0
++				     || ((bfd_size_type)
++					 flaginfo->sym_indices[indx]
++					 < syment_base)))
+ 			    ++indx;
+ 			  if (indx >= obj_raw_syment_count (input_bfd))
+ 			    indx = output_index;
+@@ -2771,6 +2796,31 @@
+   return true;
+ }
+ 
++/* Return true if H is a PE weak external whose definition was in a section
++   that has been collected, see coff_gc_sweep_symbol.  */
++
++static bool
++weak_external_collected (struct coff_link_hash_entry *h)
++{
++  struct coff_link_hash_entry *h2;
++
++  if (h->symbol_class != C_NT_WEAK
++      || h->numaux != 1
++      || h->auxbfd == NULL
++      || h->aux->x_sym.x_tagndx.u32 >= obj_raw_syment_count (h->auxbfd))
++    return false;
++
++  h2 = obj_coff_sym_hashes (h->auxbfd)[h->aux->x_sym.x_tagndx.u32];
++  while (h2 != NULL
++	 && (h2->root.type == bfd_link_hash_indirect
++	     || h2->root.type == bfd_link_hash_warning))
++    h2 = (struct coff_link_hash_entry *) h2->root.u.i.link;
++  return (h2 != NULL
++	  && (h2->root.type == bfd_link_hash_defined
++	      || h2->root.type == bfd_link_hash_defweak)
++	  && bfd_is_und_section (h2->root.u.def.section));
++}
++
+ /* Write out a global symbol.  Called via bfd_hash_traverse.  */
+ 
+ bool
+@@ -2804,6 +2854,25 @@
+ 		  == NULL))))
+     return true;
+ 
++  /* Drop a weak symbol along with its definition.  Without one it would
++     hide a definition in another object from the next link.  */
++  if (flaginfo->info->gc_sections
++      && bfd_link_relocatable (flaginfo->info)
++      && obj_pe (output_bfd)
++      && (h->root.type == bfd_link_hash_undefined
++	  || h->root.type == bfd_link_hash_undefweak)
++      && weak_external_collected (h))
++    {
++      if (h->indx != -2)
++	return true;
++      /* Only the debug information refers to it.  */
++      h->root.type = bfd_link_hash_defined;
++      h->root.u.def.section = bfd_und_section_ptr;
++      h->root.u.def.value = 0;
++      h->symbol_class = C_HIDDEN;
++      h->numaux = 0;
++    }
++
+   switch (h->root.type)
+     {
+     default:
+@@ -2828,6 +2897,17 @@
+ 
+ 	sec = h->root.u.def.section;
+ 	isym.n_value = h->root.u.def.value;
++	/* If its section is gone, see coff_gc_sweep_symbol, output it only
++	   if a relocation needs it.  */
++	if (bfd_is_und_section (sec)
++	    && bfd_link_relocatable (flaginfo->info)
++	    && obj_pe (output_bfd))
++	  {
++	    if (h->indx != -2)
++	      return true;
++	    isym.n_value = 0;
++	    sec = bfd_abs_section_ptr;
++	  }
+ 	if (sec->sec_info_type == SEC_INFO_TYPE_MERGE)
+ 	  isym.n_value =
+ 	    _bfd_merged_section_offset (output_bfd, &sec, isym.n_value);
