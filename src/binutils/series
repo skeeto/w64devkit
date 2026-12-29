@@ -14,3 +14,4 @@ object-optional-header.patch
 relocatable-bigobj.patch
 relocatable-resources.patch
 relocatable-addrsig.patch
+relocatable-section-order.patch

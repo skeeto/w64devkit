@@ -1,0 +1,47 @@
+Keep initializers in order in relocatable links
+
+Sections named .CRT$XCU hold pointers to initializers, which run in the
+order that they are linked. Clang puts those of C++ there when targeting
+MSVC, and C code may do so by hand. With -r, ld put each of these in
+front of the ones before it, so all of them ran in reverse. This applies
+to other sections with a "$" in their names, too, but usually only the
+order of initializers matters. GCC itself uses .ctors, which was not
+affected.
+
+    $ ld -r -o all.o first.o second.o
+    $ cc all.o        # second is initialized before first
+
+A final link sorts sections by the part after the "$". A relocatable
+link does not, but it looked for the place to insert the section as
+though its name had no "$" at all, before any that do. Append it
+instead.
+
+---
+ ld/emultempl/pe.em  |    3 ++-
+ ld/emultempl/pep.em |    3 ++-
+ 2 files changed, 4 insertions(+), 2 deletions(-)
+
+--- a/ld/emultempl/pe.em
++++ b/ld/emultempl/pe.em
+@@ -2340,7 +2340,8 @@
+ 
+       lname = bfd_section_name (ls->section);
+       if (strchr (lname, '\$') != NULL
+-	  && (dollar == NULL || strcmp (orig_secname, lname) < 0))
++	  && (strchr (orig_secname, '\$') == NULL
++	      || strcmp (orig_secname, lname) < 0))
+ 	break;
+     }
+ 
+--- a/ld/emultempl/pep.em
++++ b/ld/emultempl/pep.em
+@@ -2181,7 +2181,8 @@
+ 
+       lname = bfd_section_name (ls->section);
+       if (strchr (lname, '\$') != NULL
+-	  && (dollar == NULL || strcmp (orig_secname, lname) < 0))
++	  && (strchr (orig_secname, '\$') == NULL
++	      || strcmp (orig_secname, lname) < 0))
+ 	break;
+     }
+ 
