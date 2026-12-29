@@ -23,3 +23,4 @@ gc-weak-externals.patch
 relocatable-weak-externals.patch
 localized-weak-symbols.patch
 relocatable-plain-comdats.patch
+weak-definition-addends.patch

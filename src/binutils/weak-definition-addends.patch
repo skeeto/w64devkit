@@ -1,0 +1,77 @@
+Fix references to weak definitions in PE objects
+
+Within the file that defines a weak symbol, some references to it were
+off by its offset in its section, so programs used whatever was there
+instead. With GCC, the x64 assembler had this problem for pointers to
+weak functions, also with -m32, and for direct access to weak variables.
+The x86 assembler got GCC output right, but not all other assembly.
+
+    int a(void) { return 1; }
+    __attribute__((weak)) int b(void) { return 2; }
+    int (*volatile p)(void) = b;
+    int main(void) { return p(); }   // calls a at -O0
+
+It didn't matter if the symbol was at the start of its section, such as
+with -ffunction-sections and -fdata-sections.
+
+In PE objects, a weak definition is an undefined symbol that refers to
+another symbol, which has the actual definition. The assembler moves the
+value to the latter just before writing symbols, in the same loop that
+copies each value to BFD. If the weak symbol came first, BFD kept the
+old value, and later added it to each reference. For functions, GCC
+outputs a .def directive, which moves the symbol behind the other one.
+So whether the value was added depended on the order of symbols, but the
+code that tried to compensate for it instead looked at the kind of
+reference and the section, and was right only for some combinations.
+
+Clear the value in BFD, too, and don't compensate for it.
+
+--- a/gas/config/obj-coff.c
++++ b/gas/config/obj-coff.c
+@@ -1273,6 +1273,9 @@
+ 
+ 	  S_SET_VALUE (weakp, 0);
+ 	  S_SET_SEGMENT (weakp, undefined_section);
++	  /* If weakp comes before symp then write_object_file has already
++	     copied its value.  bfd_install_relocation would add it.  */
++	  symbol_get_bfdsym (weakp)->value = 0;
+ 	}
+     }
+ #else /* TE_PE */
+--- a/gas/config/tc-i386.c
++++ b/gas/config/tc-i386.c
+@@ -16733,25 +16733,6 @@
+ 	value += md_pcrel_from (fixP);
+ #endif
+     }
+-#if defined (OBJ_COFF) && defined (TE_PE)
+-  if (fixP->fx_addsy != NULL
+-      && S_IS_WEAK (fixP->fx_addsy)
+-      /* PR 16858: Do not modify weak function references.  */
+-      && ! fixP->fx_pcrel)
+-    {
+-#if !defined (TE_PEP)
+-      /* For x86 PE weak function symbols are neither PC-relative
+-	 nor do they set S_IS_FUNCTION.  So the only reliable way
+-	 to detect them is to check the flags of their containing
+-	 section.  */
+-      if (S_GET_SEGMENT (fixP->fx_addsy) != NULL
+-	  && S_GET_SEGMENT (fixP->fx_addsy)->flags & SEC_CODE)
+-	;
+-      else
+-#endif
+-      value -= S_GET_VALUE (fixP->fx_addsy);
+-    }
+-#endif
+ 
+   /* Fix a few things - the dynamic linker expects certain values here,
+      and we must not disappoint it.  */
+@@ -18683,7 +18664,7 @@
+ 	rel->address = fixp->fx_offset;
+ #if defined (OBJ_COFF) && defined (TE_PE)
+       else if (fixp->fx_addsy && S_IS_WEAK (fixp->fx_addsy))
+-	rel->addend = fixp->fx_addnumber - (S_GET_VALUE (fixp->fx_addsy) * 2);
++	rel->addend = fixp->fx_addnumber;
+       else
+ #endif
+       rel->addend = 0;
