@@ -1,0 +1,144 @@
+Renumber weak external defaults in relocatable links
+
+PE objects have no true weak definitions. Instead a weak symbol is
+undefined, with an auxiliary record that names another symbol to use by
+default. It does so by symbol table index. ld -r renumbers symbols, but
+it copied this index as is, so in its output the weak symbol fell back
+on some arbitrary other symbol, and calling a weak function crashed:
+
+    $ cc -c main.c        # calls a function defined weak in weak.c
+    $ cc -c weak.c
+    $ ld -r -o all.o main.o weak.o
+    $ cc all.o
+    $ ./a.exe
+    Segmentation fault
+
+GCC also uses weak externals for some C++ functions that have two names,
+mostly without optimization, and Clang, when targeting MSVC, for the
+destructors of classes with a virtual destructor.
+
+Update the index when writing the weak symbol. Write the symbol that it
+refers to first, if that hasn't been written, in order to know its
+index. A default that is a local symbol, as objcopy may leave behind,
+isn't known at that point, so update those along with the local symbols.
+ld itself ignores such a default, but at least the index is right.
+
+Objects from an older ld -r have the wrong index already, and must be
+rebuilt.
+
+---
+ bfd/cofflink.c |   82 +++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 82 insertions(+)
+
+--- a/bfd/cofflink.c
++++ b/bfd/cofflink.c
+@@ -1538,6 +1538,26 @@
+     }
+ }
+ 
++/* If symbol SYMNDX of INPUT_BFD is a PE weak external whose default is a
++   local symbol, as from objcopy --keep-global-symbol, return its hash
++   table entry, otherwise NULL.  */
++
++static struct coff_link_hash_entry *
++weak_external_with_local_default (bfd *input_bfd, unsigned long symndx)
++{
++  struct coff_link_hash_entry **sym_hashes = obj_coff_sym_hashes (input_bfd);
++  struct coff_link_hash_entry *h = sym_hashes[symndx];
++
++  if (h != NULL
++      && h->symbol_class == C_NT_WEAK
++      && h->numaux == 1
++      && h->auxbfd == input_bfd
++      && h->aux->x_sym.x_tagndx.u32 < obj_raw_syment_count (input_bfd)
++      && sym_hashes[h->aux->x_sym.x_tagndx.u32] == NULL)
++    return h;
++  return NULL;
++}
++
+ /* Link an input file into the linker output file.  This function
+    handles all the sections and relocations of the input file at once.  */
+ 
+@@ -1607,6 +1627,16 @@
+       memset (indexp, 0, obj_raw_syment_count (input_bfd) * sizeof * indexp);
+ 
+       mark_relocs (flaginfo, input_bfd);
++
++      /* Likewise the local defaults of weak externals.  */
++      if (obj_pe (output_bfd))
++	for (unsigned long i = 0; i < obj_raw_syment_count (input_bfd); i++)
++	  {
++	    struct coff_link_hash_entry *h
++	      = weak_external_with_local_default (input_bfd, i);
++	    if (h != NULL)
++	      indexp[h->aux->x_sym.x_tagndx.u32] = -1;
++	  }
+     }
+ 
+   while (esym < esym_end)
+@@ -2161,6 +2191,23 @@
+ 	}
+     }
+ 
++  /* Only now, while the local symbols are at hand, is the output index of
++     a local default known.  Global ones are left for when the weak
++     external is output, see _bfd_coff_write_global_sym.  */
++  if (bfd_link_relocatable (flaginfo->info) && obj_pe (output_bfd))
++    for (unsigned long i = 0; i < obj_raw_syment_count (input_bfd); i++)
++      {
++	struct coff_link_hash_entry *h
++	  = weak_external_with_local_default (input_bfd, i);
++	if (h != NULL
++	    && flaginfo->sym_indices[h->aux->x_sym.x_tagndx.u32] >= 0)
++	  {
++	    h->aux->x_sym.x_tagndx.u32
++	      = flaginfo->sym_indices[h->aux->x_sym.x_tagndx.u32];
++	    h->auxbfd = NULL;
++	  }
++      }
++
+   /* Fix up the aux entries.  This must be done in a separate pass,
+      because we don't know the correct symbol indices until we have
+      already decided which symbols we are going to keep.  */
+@@ -2971,6 +3018,41 @@
+   if (isym.n_sclass == C_NULL)
+     isym.n_sclass = C_EXT;
+ 
++  /* The aux entry of a PE weak external has the index of the symbol to use
++     by default.  Now that it is about to be output, update it from the
++     input index to the output index.  */
++  if (bfd_link_relocatable (flaginfo->info)
++      && obj_pe (output_bfd)
++      && isym.n_sclass == C_NT_WEAK
++      && h->numaux == 1
++      && h->auxbfd != NULL
++      && h->aux->x_sym.x_tagndx.u32 < obj_raw_syment_count (h->auxbfd))
++    {
++      struct coff_link_hash_entry *h2
++	= obj_coff_sym_hashes (h->auxbfd)[h->aux->x_sym.x_tagndx.u32];
++
++      while (h2 != NULL
++	     && (h2->root.type == bfd_link_hash_indirect
++		 || h2->root.type == bfd_link_hash_warning))
++	h2 = (struct coff_link_hash_entry *) h2->root.u.i.link;
++      if (h2 != NULL && h2 != h)
++	{
++	  if (h2->indx < 0)
++	    {
++	      /* Avoid a cycle.  Nothing else needs this field by now.  */
++	      h->auxbfd = NULL;
++	      /* Write it even when stripping symbols.  */
++	      h2->indx = -2;
++	      if (! _bfd_coff_write_global_sym (&h2->root.root, data))
++		return false;
++	      if (h->indx >= 0)
++		return true;
++	    }
++	  if (h2->indx >= 0)
++	    h->aux->x_sym.x_tagndx.u32 = h2->indx;
++	}
++    }
++
+   /* If doing task linking and this is the pass where we convert
+      defined globals to statics, then do that conversion now.  If the
+      symbol is not being converted, just ignore it and it will be

@@ -20,3 +20,4 @@ objcopy-relocation-symbols.patch
 relocatable-gc-unwind.patch
 relocatable-gc-symbols.patch
 gc-weak-externals.patch
+relocatable-weak-externals.patch
