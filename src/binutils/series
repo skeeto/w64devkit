@@ -15,3 +15,4 @@ relocatable-bigobj.patch
 relocatable-resources.patch
 relocatable-addrsig.patch
 relocatable-section-order.patch
+relocatable-duplicate-functions.patch

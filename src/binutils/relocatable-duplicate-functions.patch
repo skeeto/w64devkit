@@ -1,0 +1,38 @@
+Don't output undefined duplicates of functions in ld -r
+
+When several inputs had the same inline function or template instance,
+ld -r kept one of them, but still output the function symbols of the
+others. Without a section these are undefined symbols, by the same name
+as the function, and references from their objects used them. The next
+link resolves them by name, so usually nobody noticed. After objcopy
+hides the function they no longer match:
+
+    $ ld -r -o lib.o a.o b.o
+    $ objcopy --keep-global-symbol=api lib.o
+    $ cc main.o lib.o
+    lib.o:a.cc:(.text+0xa): undefined reference to `g(int)'
+
+Leave them out, so that all references use the symbol of the function
+that was kept.
+
+---
+ bfd/cofflink.c |    8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+--- a/bfd/cofflink.c
++++ b/bfd/cofflink.c
+@@ -1703,6 +1703,14 @@
+ 	      global = true;
+ 	      if (! ISFCN (isym.n_type))
+ 		skip = true;
++	      /* A discarded duplicate is defined elsewhere.  It would be a
++		 second, undefined symbol by the same name, and references
++		 from this object would use that one.  */
++	      else if (bfd_link_relocatable (flaginfo->info)
++		       && obj_pe (output_bfd)
++		       && discarded_section (*secpp)
++		       && (*secpp)->kept_section != NULL)
++		skip = true;
+ 	      break;
+ 
+ 	    case COFF_SYMBOL_UNDEFINED:
