@@ -13,3 +13,4 @@ relocatable-discard-locals.patch
 object-optional-header.patch
 relocatable-bigobj.patch
 relocatable-resources.patch
+relocatable-addrsig.patch

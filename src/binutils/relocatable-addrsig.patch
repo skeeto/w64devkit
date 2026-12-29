@@ -1,0 +1,93 @@
+Remove .llvm_addrsig from images after relocatable links
+
+Clang adds a small section to its objects, .llvm_addrsig, listing the
+functions and variables whose addresses matter. It's a hint for LLD and
+marked for removal (IMAGE_SCN_LNK_REMOVE), so ld leaves it out of the
+image. After ld -r the mark was gone, the next link put the section in
+the image, and Windows refused to run the program:
+
+    $ clang -c example.c
+    $ ld -r -o combined.o example.o
+    $ cc -o example.exe combined.o
+    ld: example.exe:/4: section below image base
+
+The list was also wrong by then. It has symbol table indices, and ld -r
+renumbers the symbols. Clang's call graph profile has the same problem.
+Drop both in relocatable links.
+
+ld -r lost the mark on all sections, since a relocatable link ignores
+it in order to keep the sections, and nothing put it back. So .chks64
+from MSVC objects also ended up in images. Mark the output section when
+all the input sections combined in it were marked, and then the final
+link removes it.
+
+---
+ bfd/peXXigen.c        |   29 +++++++++++++++++++++++++++++
+ ld/scripttempl/pe.sc  |    4 ++++
+ ld/scripttempl/pep.sc |    4 ++++
+ 3 files changed, 37 insertions(+)
+
+--- a/bfd/peXXigen.c
++++ b/bfd/peXXigen.c
+@@ -4728,6 +4728,35 @@
+ 	}
+     }
+ 
++  /* A relocatable link keeps sections marked for removal, so that the
++     final link can act on them.  Keep them marked, too, unless other
++     input sections have been combined with them.  */
++  if (bfd_link_relocatable (info))
++    for (asection *o = abfd->sections; o != NULL; o = o->next)
++      {
++	bool lnk_remove = false;
++
++	for (struct bfd_link_order *p = o->map_head.link_order;
++	     p != NULL;
++	     p = p->next)
++	  if (p->type == bfd_indirect_link_order)
++	    {
++	      asection *s = p->u.indirect.section;
++
++	      lnk_remove
++		= (bfd_get_flavour (s->owner) == bfd_target_coff_flavour
++		   && coff_section_data (s->owner, s) != NULL
++		   && pei_section_data (s->owner, s) != NULL
++		   && (pei_section_data (s->owner, s)->pe_flags
++		       & IMAGE_SCN_LNK_REMOVE) != 0);
++	      if (!lnk_remove)
++		break;
++	    }
++
++	if (lnk_remove)
++	  o->flags |= SEC_EXCLUDE;
++      }
++
+ /* If there is a .pdata section and we have linked pdata finally, we
+      need to sort the entries ascending.  Not in a relocatable link, where
+      the entries must stay with their relocations.  */
+--- a/ld/scripttempl/pe.sc
++++ b/ld/scripttempl/pe.sc
+@@ -248,6 +248,10 @@
+     *(.debug\$S)
+     *(.debug\$T)
+     *(.debug\$F)
++    /* These refer to symbols by index, which a relocatable link can't
++       update.  */
++    *(.llvm_addrsig)
++    *(.llvm.call-graph-profile)
+     ${RELOCATING+ *(.drectve)}
+     ${RELOCATING+ *(.note.GNU-stack)}
+     ${RELOCATING+ *(.gnu.lto_*)}
+--- a/ld/scripttempl/pep.sc
++++ b/ld/scripttempl/pep.sc
+@@ -257,6 +257,10 @@
+     *(.debug\$S)
+     *(.debug\$T)
+     *(.debug\$F)
++    /* These refer to symbols by index, which a relocatable link can't
++       update.  */
++    *(.llvm_addrsig)
++    *(.llvm.call-graph-profile)
+     ${RELOCATING+ *(.drectve)}
+     ${RELOCATING+ *(.note.GNU-stack)}
+     ${RELOCATING+ *(.gnu.lto_*)}
