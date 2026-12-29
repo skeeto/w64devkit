@@ -1,0 +1,39 @@
+Don't confuse symbols when objcopy writes relocations
+
+When writing a COFF object, objcopy and strip looked up the symbol of
+each relocation by name among the undefined symbols, even if it was a
+defined one. If a static function has the same name as an undefined
+symbol, then calls to it went to the latter. The output of ld -r may
+have both, at least with Clang, whose relocations refer to functions by
+their own symbol rather than the section symbol like those of GCC:
+
+    $ cat a.c
+    static int f(void) { return 1; }
+    int fa(void) { return f(); }
+    $ cat b.c
+    int f(void);
+    int fb(void) { return f(); }
+    $ clang -c a.c b.c
+    $ ld -r -o ab.o a.o b.o
+    $ strip -g ab.o       # now fa calls the f in another file
+
+Only look up undefined symbols, as the comment there already says. The
+index of a defined symbol is known.
+
+---
+ bfd/coffcode.h |    4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+--- a/bfd/coffcode.h
++++ b/bfd/coffcode.h
+@@ -2647,7 +2647,9 @@
+ 	     entries know which symbol index they point to.  So we
+ 	     have to look up the output symbol here.  */
+ 
+-	  if (q->sym_ptr_ptr[0] != NULL && q->sym_ptr_ptr[0]->the_bfd != abfd)
++	  if (q->sym_ptr_ptr[0] != NULL
++	      && q->sym_ptr_ptr[0]->the_bfd != abfd
++	      && bfd_is_und_section (bfd_asymbol_section (q->sym_ptr_ptr[0])))
+ 	    {
+ 	      int j;
+ 	      const char *sname = q->sym_ptr_ptr[0]->name;

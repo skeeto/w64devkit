@@ -16,3 +16,4 @@ relocatable-resources.patch
 relocatable-addrsig.patch
 relocatable-section-order.patch
 relocatable-duplicate-functions.patch
+objcopy-relocation-symbols.patch
