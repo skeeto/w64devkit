@@ -7,8 +7,8 @@ ARG PREFIX
 ENV PREFIX=$PREFIX
 
 RUN apt-get update && apt-get install --yes --no-install-recommends \
-  build-essential cmake libgmp-dev libmpc-dev libmpfr-dev m4 p7zip-full \
-  python3 scons
+  build-essential cmake libgmp-dev libmpc-dev libmpfr-dev m4 meson \
+  ninja-build p7zip-full python3 scons
 
 COPY src/w64devkit.ico src/alias.c $PREFIX/src/
 
@@ -24,6 +24,8 @@ ARG BINUTILS_VERSION=2.47 \
     GCC_SHA256=e6738e29597f733270731aa90600f37ffdc045079dfc27ec7e8192cc81085c3e \
     GMP_VERSION=6.3.0 \
     GMP_SHA256=a3c2b80201b89e68616f4ad30bc66aee4927c3ce50e33929ca819d5c43538898 \
+    MCFGTHREAD_VERSION=2.3-ga.2 \
+    MCFGTHREAD_SHA256=dc83df1382787580e23eb2f9c37fdc5b789abde7a3f298931ad798221418ecde \
     MINGW_VERSION=14.0.0 \
     MINGW_SHA256=6eaf921d9eb987d3820b364ea9775bc19b965ec81490b6fdd716526c28e1995c \
     MPC_VERSION=1.4.1 \
@@ -41,6 +43,9 @@ ADD --checksum=sha256:$MPC_SHA256 \
     https://ftp.wayne.edu/gnu/mpc/mpc-$MPC_VERSION.tar.xz ./
 ADD --checksum=sha256:$MPFR_SHA256 \
     https://ftp.wayne.edu/gnu/mpfr/mpfr-$MPFR_VERSION.tar.xz ./
+ADD --checksum=sha256:$MCFGTHREAD_SHA256 \
+    https://github.com/lhmouse/mcfgthread/archive/refs/tags/v$MCFGTHREAD_VERSION.tar.gz \
+    mcfgthread-$MCFGTHREAD_VERSION.tar.gz
 ADD --checksum=sha256:$MINGW_SHA256 \
     https://downloads.sourceforge.net/project/mingw-w64/mingw-w64/mingw-w64-release/mingw-w64-v$MINGW_VERSION.tar.bz2 ./
 RUN mkdir binutils \
@@ -53,6 +58,9 @@ RUN mkdir binutils \
  && tar xJf mpc-$MPC_VERSION.tar.xz -C mpc --strip-components=1 \
  && mkdir mpfr \
  && tar xJf mpfr-$MPFR_VERSION.tar.xz -C mpfr --strip-components=1 \
+ && mkdir mcfgthread \
+ && tar xzf mcfgthread-$MCFGTHREAD_VERSION.tar.gz -C mcfgthread \
+        --strip-components=1 \
  && mkdir mingw \
  && tar xjf mingw-w64-v$MINGW_VERSION.tar.bz2 -C mingw --strip-components=1
 
@@ -337,7 +345,7 @@ RUN (cd /dl/gcc \
         --with-pic \
         --enable-languages=c,c++,fortran \
         --enable-libgomp \
-        --enable-threads=posix \
+        --enable-threads=mcf \
         --enable-tls \
         --enable-version-specific-runtime-libs \
         --disable-libstdcxx-verbose \
@@ -410,6 +418,17 @@ RUN if [ "$GCC_MULTILIB" = enable ]; then \
             LDFLAGS="-s" \
      && make -j$(nproc) \
      && make install ; \
+    fi
+
+# libgcc and libstdc++ are built on mcfgthread (--enable-threads=mcf), so
+# it must be in place before the rest of GCC. Static only, like the rest
+# of the runtime.
+WORKDIR /x-mcfgthread
+COPY src/mcfgthread.sh $PREFIX/src/
+RUN sh $PREFIX/src/mcfgthread.sh /dl/mcfgthread /bootstrap /bootstrap/lib \
+ && if [ "$GCC_MULTILIB" = enable ]; then \
+        sh $PREFIX/src/mcfgthread.sh /dl/mcfgthread /bootstrap \
+            /bootstrap/lib32 -m32 ; \
     fi
 
 WORKDIR /x-gcc
@@ -547,6 +566,13 @@ RUN if [ "$GCC_MULTILIB" = enable ]; then \
      && make install ; \
     fi
 
+WORKDIR /mcfgthread
+RUN sh $PREFIX/src/mcfgthread.sh /dl/mcfgthread $PREFIX $PREFIX/lib \
+ && if [ "$GCC_MULTILIB" = enable ]; then \
+        sh $PREFIX/src/mcfgthread.sh /dl/mcfgthread $PREFIX \
+            $PREFIX/lib32 -m32 ; \
+    fi
+
 # GCC needs iconv for -finput-charset and -fexec-charset, and GDB to print
 # strings. Private to those two builds, so not installed in the kit, and
 # apart from /deps so that nothing else detects it.
@@ -582,7 +608,7 @@ RUN (cd /dl/gcc \
         --with-libiconv-prefix=/deps/iconv \
         --enable-languages=c,c++,fortran \
         --enable-libgomp \
-        --enable-threads=posix \
+        --enable-threads=mcf \
         --enable-tls \
         --enable-version-specific-runtime-libs \
         --disable-libstdcxx-verbose \
@@ -1285,6 +1311,12 @@ RUN printf "id ICON \"$PREFIX/src/w64devkit.ico\"" >w64devkit.rc \
  && printf "\n===========\nwinpthreads\n===========\n\n" \
         >>$PREFIX/COPYING.MinGW-w64-runtime.txt . \
  && cat /dl/mingw/mingw-w64-libraries/winpthreads/COPYING \
+        >>$PREFIX/COPYING.MinGW-w64-runtime.txt \
+ && printf "\n===========\nmcfgthread\n===========\n\n" \
+        >>$PREFIX/COPYING.MinGW-w64-runtime.txt \
+ && cat /dl/mcfgthread/licenses/lgpl-3.0.txt \
+        /dl/mcfgthread/licenses/gpl-3.0.txt \
+        /dl/mcfgthread/licenses/gcc-exception-3.1.txt \
         >>$PREFIX/COPYING.MinGW-w64-runtime.txt \
  && echo $VERSION >$PREFIX/VERSION.txt
 
